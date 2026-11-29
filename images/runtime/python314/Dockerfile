@@ -23,7 +23,7 @@
 # Pinned to the BOOKWORM variant (glibc 2.36) so the interpreter + its C-ext libs link against the SAME
 # glibc the distroless/cc-debian12 final stage ships — the default `:3.14-slim` drifted to trixie
 # (glibc 2.41), whose libpython won't load on cc-debian12 (ADR-0071: a working, reproducible rebuild).
-FROM python:3.14-slim-bookworm@sha256:3fe1a0b6c2d6b2ebb572906cdabeca75aeb558c0c17db5ffefbcf8094871c32b AS py
+FROM python:3.14-slim-bookworm@sha256:e60ad028afdcdd14772a3d46decf0eaf616720f9102aeb4397a2045ff6718c3d AS py
 
 # The funcd Python shim package (stdlib-only — ADR-0049/0050). Laid into the site path the
 # embedded 3.14 will see. `shim` is a named build context: the pinned funcd-python module's shim/ dir
