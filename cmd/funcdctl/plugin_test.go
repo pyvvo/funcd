@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/pyvvo/funcd/internal/platform/version"
+	"github.com/pyvvo/funcd/internal/testkit/execfile"
 )
 
 // asFuncdctl makes the test binary run funcdctl's main instead of its tests. A plugin replaces funcdctl's process,
@@ -32,14 +33,15 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// pluginDir is a new directory holding a copy of the hello plugin under each name.
+// pluginDir is a new directory holding a copy of the hello plugin under each name. execfile writes each copy, since the
+// package's parallel tests fork processes meanwhile (#1624).
 func pluginDir(t *testing.T, names ...string) string {
 	t.Helper()
 	src, err := os.ReadFile(filepath.Join("testdata", "plugins", "funcdctl-hello"))
 	require.NoError(t, err)
 	dir := t.TempDir()
 	for _, n := range names {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, n), src, 0o755)) //nolint:gosec // a plugin must be executable
+		require.NoError(t, execfile.Write(filepath.Join(dir, n), src, 0o755))
 	}
 	return dir
 }
@@ -224,7 +226,7 @@ func TestPlugin_ReplacesTheFuncdctlProcess(t *testing.T) {
 	require.Equal(t, 143, cmd.ProcessState.ExitCode())
 
 	broken := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(broken, "funcdctl-broken"), []byte("echo no interpreter line\n"), 0o755)) //nolint:gosec // a plugin must be executable
+	require.NoError(t, execfile.Write(filepath.Join(broken, "funcdctl-broken"), []byte("echo no interpreter line\n"), 0o755))
 	_, errOut, code = runFuncdctl(t, broken+":"+sysPath, nil, "", "broken")
 	require.Equal(t, 1, code)
 	require.Contains(t, errOut, "funcdctl: funcdctl broken: run the plugin "+broken+"/funcdctl-broken: exec format error")
@@ -258,7 +260,7 @@ func TestPlugin_NothingRunsFromTheWorkingDirectory(t *testing.T) {
 	require.NoError(t, err)
 	for _, f := range []string{"rel/funcdctl-hello", "funcdctl-x/y"} {
 		require.NoError(t, os.MkdirAll(filepath.Join(cwd, filepath.Dir(f)), 0o755))
-		require.NoError(t, os.WriteFile(filepath.Join(cwd, f), src, 0o755)) //nolint:gosec // a plugin must be executable
+		require.NoError(t, execfile.Write(filepath.Join(cwd, f), src, 0o755))
 	}
 	for _, args := range [][]string{{"hello"}, {"x/y"}} {
 		cmd := funcdctlCmd(t, "rel:"+sysPath, cwd, nil, args...)

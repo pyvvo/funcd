@@ -28,6 +28,7 @@ import (
 	"github.com/pyvvo/funcd/internal/provider"
 	"github.com/pyvvo/funcd/internal/provider/docker"
 	containerrt "github.com/pyvvo/funcd/internal/runtime"
+	"github.com/pyvvo/funcd/internal/testkit/execfile"
 )
 
 // fakeDirEnv names the directory of the fake nerdctl's state (internal/testkit/fakenerdctl).
@@ -59,12 +60,13 @@ type call struct {
 	Stdin string   `json:"stdin"`
 }
 
-// fake is a fake nerdctl on PATH over a fresh state; it returns its path and its directory.
+// fake is a fake nerdctl on PATH over a fresh state; it returns its path and its directory. execfile writes it, since
+// the package's parallel tests fork nerdctl processes meanwhile (#1624).
 func fake(t *testing.T) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "nerdctl")
-	require.NoError(t, os.WriteFile(bin, []byte("#!/bin/sh\n"+fakeDirEnv+"='"+dir+"' exec '"+fakeBin+"' \"$@\"\n"), 0o700))
+	require.NoError(t, execfile.Write(bin, []byte("#!/bin/sh\n"+fakeDirEnv+"='"+dir+"' exec '"+fakeBin+"' \"$@\"\n"), 0o700))
 	return bin, dir
 }
 
