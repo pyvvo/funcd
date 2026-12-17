@@ -56,14 +56,16 @@ func TestCommitMsgLintAcceptsAScopeList(t *testing.T) {
 }
 
 // The PR-title workflow runs the commit-msg lint on the title, so a title the merge queue would refuse fails on the PR.
-// It runs on pull_request_target, which holds a token: the lint must use the default branch's script (a checkout with
-// no ref or repository, credentials not persisted), no step may check out the PR's head, and the title must reach the
-// shell from an env var, never from an expression expanded into the script.
+// It runs on pull_request, not pull_request_target, which GitHub blocks on public repositories by default: its token is
+// read-only and it gets no secret, so the lint may run from the PR's merge commit. The checkout still keeps no token on
+// disk, no step checks out the PR's head by name, and the title reaches the shell from an env var, never from an
+// expression expanded into the script.
 func TestPRTitleWorkflowLintsTheTitleSafely(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "pr-title.yml"))
 	require.NoError(t, err)
 	var wf struct {
+		On   map[string]yaml.Node `yaml:"on"`
 		Jobs map[string]struct {
 			Steps []struct {
 				If   string            `yaml:"if"`
@@ -75,20 +77,20 @@ func TestPRTitleWorkflowLintsTheTitleSafely(t *testing.T) {
 		} `yaml:"jobs"`
 	}
 	require.NoError(t, yaml.Unmarshal(raw, &wf))
+	require.Contains(t, wf.On, "pull_request", "the PR job runs on pull_request")
+	require.NotContains(t, wf.On, "pull_request_target", "GitHub blocks pull_request_target on public repositories")
 	var checkout, lint bool
 	for _, step := range wf.Jobs["pr-title"].Steps {
 		if strings.HasPrefix(step.Uses, "actions/checkout@") {
 			for _, key := range []string{"ref", "repository"} {
-				require.NotContains(t, step.With[key], "pull_request.head", "no step checks out the PR's code")
+				require.NotContains(t, step.With[key], "pull_request.head", "no step checks out the PR's head by name")
 			}
 		}
-		if !strings.Contains(step.If, "pull_request_target") {
+		if step.If != "github.event_name == 'pull_request'" {
 			continue
 		}
 		if strings.HasPrefix(step.Uses, "actions/checkout@") {
 			checkout = true
-			require.NotContains(t, step.With, "ref", "the title lint runs the default branch's script, not the PR's")
-			require.NotContains(t, step.With, "repository", "the title lint runs this repository's script, not a fork's")
 			require.Equal(t, "false", step.With["persist-credentials"], "the checkout keeps no token on disk")
 		}
 		if strings.Contains(step.Run, "commit-msg-lint.sh") {
@@ -97,6 +99,6 @@ func TestPRTitleWorkflowLintsTheTitleSafely(t *testing.T) {
 			require.Equal(t, "${{ github.event.pull_request.title }}", step.Env["TITLE"])
 		}
 	}
-	require.True(t, checkout, "the PR job checks out the default branch for the lint")
+	require.True(t, checkout, "the PR job checks out the PR's merge commit for the lint")
 	require.True(t, lint, "the PR job runs scripts/commit-msg-lint.sh on the title")
 }
