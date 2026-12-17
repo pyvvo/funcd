@@ -138,6 +138,17 @@ linters:
           - forbidigo
         path: '_test\.go$|(^|/)pkg/sdk/'
         text: 'use of `http\.(Default(Client|Transport)|Get|Head|Post|PostForm)`'
+      # ADR-0204 Decision 1 and ADR-0222: a backup recipient is X25519 (age1…) or hybrid (age1pq1…). age 1.4.0
+      # deprecates the X25519 helpers, which funcd keeps while it accepts X25519 recipients (#1627).
+      - linters:
+          - staticcheck
+        text: 'SA1019: filippo\.io/age\.(GenerateX25519Identity|ParseRecipients) is deprecated'
+      # errcheck 1.30 reports a bare receive from an error channel (`<-done`), and staticcheck's S1005 reports its
+      # explicit discard (`_ = <-done`). Such receives stay bare until S1005 accepts the discard (dominikh/go-tools#1844).
+      - linters:
+          - errcheck
+        text: '^Error return value is not checked$'
+        source: '<-'
 
 run:
   timeout: 5m
