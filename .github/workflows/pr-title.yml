@@ -3,8 +3,10 @@ name: PR title
 # PRs are squash-merged through a merge queue, with the PR title as the commit message, so that
 # message is what release-please reads. On the PR this checks the title; in the merge queue it
 # checks every commit message that is about to land on main, exactly as it will land.
+# It runs on pull_request, not pull_request_target, which GitHub blocks on public repositories by
+# default: reading the title needs no secret and no write access.
 on:
-  pull_request_target:
+  pull_request:
     types:
       - opened
       - edited
@@ -20,21 +22,21 @@ jobs:
   pr-title:
     runs-on: ubuntu-latest
     steps:
-      - if: github.event_name == 'pull_request_target'
+      - if: github.event_name == 'pull_request'
         uses: amannn/action-semantic-pull-request@2252a14e810aa9b85c2d560bd7070c802206ecf6 # v6
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       # The queue checks the squash message with scripts/commit-msg-lint.sh, which is stricter than
       # the action, so the title is checked with it here too: a title the queue would refuse then
-      # fails on the PR. The checkout is the default branch (what pull_request_target checks out
-      # with no ref), never the PR's code, and the title arrives as data in an env var.
-      - if: github.event_name == 'pull_request_target'
+      # fails on the PR. The checkout is the PR's merge commit, which runs with a read-only token and
+      # no secret, and the title arrives as data in an env var.
+      - if: github.event_name == 'pull_request'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - if: github.event_name == 'pull_request_target'
+      - if: github.event_name == 'pull_request'
         name: Check the title with the merge queue's commit-message lint
         env:
           TITLE: ${{ github.event.pull_request.title }}
