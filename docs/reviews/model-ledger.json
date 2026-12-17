@@ -15628,5 +15628,20 @@
     "dod_total": 16,
     "report": "docs/reviews/adr-0362-amendment-implementation-claude-opus-5-5.md",
     "notes": "Amendment #1610 (Lagging counted apart, goes-on naming, --wait-lagging): pass; 1 minor (model): the app-view-lagging test drives the view, not the command, so a live exit without --wait-lagging has no command-level test"
+  },
+  {
+    "date": "2026-12-17",
+    "issue": "1624",
+    "phase": "fix",
+    "model": "claude-opus-5-5",
+    "verdict": "pass",
+    "blockers": 0,
+    "majors": 0,
+    "minors": 0,
+    "model_attributed": 0,
+    "dod_passed": 11,
+    "dod_total": 12,
+    "report": "docs/reviews/issue-1624-fix-claude-opus-5-5.md",
+    "notes": "Self-review (not independent): execfile.Write holds syscall.ForkLock for reading; revert and lock-after-write mutant fail; Linux run 227 ETXTBSY without, 0 with; plugin-test sibling fixed; gate not run (battery), CI pending"
   }
 ]
