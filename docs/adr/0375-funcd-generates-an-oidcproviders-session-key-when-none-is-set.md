@@ -1,6 +1,6 @@
 # ADR-0375: funcd generates an OIDCProvider's session key when none is set
 
-- **Status**: Accepted (2026-12-19), by the decider, relayed by the IAM Studio session after both briefs and a YAML
+- **Status**: Reviewing (2026-12-19, implemented); Accepted (2026-12-19), by the decider, relayed by the IAM Studio session after both briefs and a YAML
   walk-through, with the three points to confirm as proposed; after two rounds of an independent judge (a subagent),
   the second with no Blocker or Major, and its Minors folded
 - **Date**: 2026-12-19

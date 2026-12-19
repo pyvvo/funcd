@@ -23,7 +23,7 @@ type OIDCProviderSpec struct {
 	Issuer        string             `json:"issuer" doc:"The provider's issuer URL, as its discovery document names it and as browsers reach it. Without addon, funcd reads the discovery document and every endpoint it names over https only, at addresses reachable from the internet; with addon, at the add-on engine's own address."`
 	Audiences     []string           `json:"audiences,omitempty" doc:"The aud values a Bearer token may carry to sign a call in. Empty, the default, means that a Bearer token signs nobody in."`
 	Client        OIDCProviderClient `json:"client" doc:"The sign-in client: set exactly one of registration, a client funcd registers at the provider, and credentialsSecret, a client made by hand."`
-	SessionSecret ObjectName         `json:"sessionSecret" doc:"A Secret of the namespace whose SESSION_KEY holds 32 random bytes, the key that seals the sign-in cookies. A new key ends every session of the provider."`
+	SessionSecret ObjectName         `json:"sessionSecret,omitempty" doc:"A Secret of the namespace whose SESSION_KEY holds 32 random bytes, the key that seals the sign-in cookies; unset, funcd generates the key into a Secret it owns, <name>-session. A new key ends every session of the provider."`
 	Addon         ObjectName         `json:"addon,omitempty" doc:"The add-on object of the namespace that serves the provider: funcd reaches the provider at the engine's own address, while browsers use issuer."`
 }
 
@@ -72,6 +72,16 @@ func (p *OIDCProvider) ClientSecretName() ObjectName {
 	}
 }
 
+// SessionSecretName is the Secret whose SESSION_KEY seals the provider's cookies: spec.sessionSecret, else
+// <provider>-session, which funcd generates and owns, shortened with a hash of the provider's name when that would pass
+// 63 characters (ADR-0375 Decision 1).
+func (p *OIDCProvider) SessionSecretName() ObjectName {
+	if p.Spec.SessionSecret != "" {
+		return p.Spec.SessionSecret
+	}
+	return revisionLabel(string(p.Name), "session")
+}
+
 // Validate checks the envelope and the spec's shape. That the Secrets, the add-on object and the provider exist and
 // answer is the reconciler's (ADR-0335 Decision 10).
 func (p *OIDCProvider) Validate() error {
@@ -90,9 +100,6 @@ func (p *OIDCProvider) Validate() error {
 	c := p.Spec.Client
 	if (c.Registration == nil) == (c.CredentialsSecret == "") {
 		return fault.Invalidf(op, "spec.client must set exactly one of registration and credentialsSecret")
-	}
-	if p.Spec.SessionSecret == "" {
-		return fault.Invalidf(op, "spec.sessionSecret is required")
 	}
 	fields := []string{"spec.sessionSecret", "spec.addon", "spec.client.credentialsSecret"}
 	names := []ObjectName{p.Spec.SessionSecret, p.Spec.Addon, c.CredentialsSecret}

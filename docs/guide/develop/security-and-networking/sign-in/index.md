@@ -54,15 +54,16 @@ The OIDCProvider, and a Route that signs its callers in with it:
   document names it. `addon` has funcd itself reach the provider at the address of rauthy's engine.
 - [`client.registration`](spec.md#oidcproviderspecclientregistration) has funcd register the edge's client at the
   provider, and keep its redirect URIs on the hosts that sign in with it.
-- [`sessionSecret`](spec.md#oidcproviderspec) names a Secret whose `SESSION_KEY` is 32 random bytes in base64, as
-  `openssl rand -base64 32` prints them. The file has a test key: whoever knows the key can forge a session.
+- [`sessionSecret`](spec.md#oidcproviderspec) is left out, so funcd generates the key that seals the session cookies
+  into a Secret it owns, `sso-session`. To bring your own, name a Secret whose `SESSION_KEY` is 32 random bytes in
+  base64, as `openssl rand -base64 32` prints them. Deleting the generated Secret makes a new key and ends every
+  session.
 
 Apply the [file](https://github.com/pyvvo/funcd/blob/main/api/types/v1alpha1/examples/sign-in/oidcprovider.yaml), and
 repeat the second command until the phase is `Ready`:
 
 ```console
 $ funcdctl apply -f funcd/api/types/v1alpha1/examples/sign-in/oidcprovider.yaml
-applied Secret/sso-session
 applied OIDCProvider/sso
 applied Route/devices
 $ funcdctl get oidcprovider sso -n default -o json

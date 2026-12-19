@@ -5694,7 +5694,7 @@ components:
           description: The provider's issuer URL, as its discovery document names it and as browsers reach it. Without addon, funcd reads the discovery document and every endpoint it names over https only, at addresses reachable from the internet; with addon, at the add-on engine's own address.
           type: string
         sessionSecret:
-          description: A Secret of the namespace whose SESSION_KEY holds 32 random bytes, the key that seals the sign-in cookies. A new key ends every session of the provider.
+          description: A Secret of the namespace whose SESSION_KEY holds 32 random bytes, the key that seals the sign-in cookies; unset, funcd generates the key into a Secret it owns, <name>-session. A new key ends every session of the provider.
           maxLength: 63
           minLength: 1
           pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
@@ -5702,7 +5702,6 @@ components:
       required:
         - issuer
         - client
-        - sessionSecret
       type: object
     OIDCProviderStatus:
       additionalProperties: false

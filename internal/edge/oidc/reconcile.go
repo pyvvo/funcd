@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -131,6 +132,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 // pass runs ADR-0335 Decision 10's checks in order, a failing one ending the pass with Ready=False, then the client.
 func (r *Reconciler) pass(ctx context.Context, s *source) error {
 	p := s.provider
+	if p.Spec.SessionSecret == "" && s.session == nil {
+		sec, err := r.createSessionSecret(ctx, p)
+		if err != nil {
+			notReady(p, ReasonSecretIssueFailed, fmt.Sprintf("the Secret %q that holds the provider's session key could not be created: %v", p.SessionSecretName(), err))
+			return nil
+		}
+		s.session = sec
+	}
 	if _, cerr := s.check(); cerr != nil {
 		notReady(p, cerr.reason, cerr.message)
 		return nil
@@ -335,6 +344,30 @@ func (r *Reconciler) issueFailed(p *v1.OIDCProvider, usable bool, err error) err
 	notReady(p, reason, msg)
 	upkept(p, reason, msg)
 	return nil
+}
+
+// createSessionSecret creates the Secret of a provider with no spec.sessionSecret: 32 bytes from crypto/rand under
+// SESSION_KEY, with the provider's marker and controller reference. It runs only after a read found no Secret of that
+// name, and a Secret that appeared meanwhile fails the create rather than being written over (ADR-0375 Decision 11).
+func (r *Reconciler) createSessionSecret(ctx context.Context, p *v1.OIDCProvider) (*v1.Secret, error) {
+	key := make([]byte, sessionKeyBytes)
+	if _, err := rand.Read(key); err != nil {
+		return nil, err
+	}
+	obj, _ := v1.NewObject(v1.KindSecret)
+	sec, _ := obj.(*v1.Secret)
+	sec.Namespace, sec.Name, sec.ResourceGroup = p.Namespace, p.SessionSecretName(), p.ResourceGroup
+	sec.OwnerReferences = ownedstore.Refs(p, v1.DeletionDelete)
+	sec.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{keySessionKey: key}}
+	created, err := r.store.Create(ctx, sec)
+	if err != nil {
+		return nil, err
+	}
+	out, ok := created.(*v1.Secret)
+	if !ok {
+		return nil, fault.Internalf("oidc.createSessionSecret", "object %s/%s is not a Secret", sec.Namespace, sec.Name)
+	}
+	return out, nil
 }
 
 // write writes the client into the Secret, owned by the provider as an Identity owns its credential (ADR-0135,
