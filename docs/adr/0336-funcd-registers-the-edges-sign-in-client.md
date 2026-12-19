@@ -7,6 +7,9 @@
   Blocker and Major folded
 - **Amended in place**: 2026-11-21, by the decider on [#1510](https://github.com/pyvvo/funcd/issues/1510): the
   client's condition is `ClientSynced`, True with no reason, as BackupSchedule's `TargetSynced` (Decision 7)
+- **Superseded in part by**: [ADR-0376](0376-an-app-declares-its-own-sign-in-client.md) (2026-12-19) — Decision 2
+  (the provider's client keeps the callbacks of the hosts that name no client, and a client's `client_name` is its
+  `displayName`) and Decision 3 (a pass also sends the PUT when the read's `client_name` is not the wanted one)
 - **Date**: 2026-11-19
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, auth, oidc, secrets

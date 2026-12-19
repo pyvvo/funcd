@@ -12,6 +12,10 @@
 - **Superseded in part by**: [ADR-0375](0375-funcd-generates-an-oidcproviders-session-key-when-none-is-set.md)
   (2026-12-19) — Decision 1, its `sessionSecret` clause, and Decision 10, its first checks (`SessionSecretMissing`,
   `SessionKeyInvalid`)
+- **Superseded in part by**: [ADR-0376](0376-an-app-declares-its-own-sign-in-client.md) (2026-12-19) — Decision 2
+  (the stance takes a `client`), Decision 3 (a host's entries also use one client), Decisions 4 and 5 (a sign-in, its
+  `aud` checks and its cookies use the host's client) and Decision 10 (the 503 while a provider has no usable client,
+  and the conditions of a stance whose client is missing, mismatched or in conflict)
 - **Date**: 2026-11-19
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, auth, oidc, shims
