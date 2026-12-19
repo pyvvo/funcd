@@ -160,7 +160,7 @@ func read(ctx context.Context, st store.Store, addons Addons, ns v1.NamespaceNam
 		return nil, fault.Internalf(op, "object %s/%s is not an OIDCProvider", ns, name)
 	}
 	s := &source{provider: p}
-	if s.session, err = secret(ctx, st, ns, p.Spec.SessionSecret); err != nil {
+	if s.session, err = secret(ctx, st, ns, p.SessionSecretName()); err != nil {
 		return nil, err
 	}
 	if s.client, err = secret(ctx, st, ns, p.ClientSecretName()); err != nil {
@@ -197,18 +197,26 @@ func secret(ctx context.Context, st store.Store, ns v1.NamespaceName, name v1.Ob
 }
 
 // check runs ADR-0335 Decision 10's checks before discovery, in its order: the session Secret and key, a
-// credentialsSecret's keys, and an add-on object behind the provider. It returns the session key.
+// credentialsSecret's keys, and an add-on object behind the provider. It returns the session key. With
+// spec.sessionSecret unset, the generated Secret counts only with the provider's marker (ADR-0375 Decision 10).
 func (s *source) check() ([]byte, *checkError) {
 	p := s.provider
+	name, generated := p.SessionSecretName(), p.Spec.SessionSecret == ""
 	if s.session == nil {
-		return nil, &checkError{ReasonSessionSecretMissing, fmt.Sprintf("the Secret %q of spec.sessionSecret does not exist", p.Spec.SessionSecret)}
+		if generated {
+			return nil, &checkError{ReasonSessionSecretMissing, fmt.Sprintf("the Secret %q that funcd generates for the provider does not exist yet", name)}
+		}
+		return nil, &checkError{ReasonSessionSecretMissing, fmt.Sprintf("the Secret %q of spec.sessionSecret does not exist", name)}
+	}
+	if generated && !ownedstore.Marked(s.session.OwnerReferences, p) {
+		return nil, &checkError{ReasonSecretNotOwned, fmt.Sprintf("the Secret %q exists and funcd did not write it for this provider; it is left alone", name)}
 	}
 	key, ok := s.session.Spec.Data[keySessionKey]
-	if !ok {
-		return nil, &checkError{ReasonSessionSecretMissing, fmt.Sprintf("the Secret %q holds no %s", p.Spec.SessionSecret, keySessionKey)}
+	if !ok && !generated {
+		return nil, &checkError{ReasonSessionSecretMissing, fmt.Sprintf("the Secret %q holds no %s", name, keySessionKey)}
 	}
 	if len(key) != sessionKeyBytes {
-		return nil, &checkError{ReasonSessionKeyInvalid, fmt.Sprintf("%s of the Secret %q holds %d bytes, not %d", keySessionKey, p.Spec.SessionSecret, len(key), sessionKeyBytes)}
+		return nil, &checkError{ReasonSessionKeyInvalid, fmt.Sprintf("%s of the Secret %q holds %d bytes, not %d", keySessionKey, name, len(key), sessionKeyBytes)}
 	}
 	if p.Spec.Client.Registration == nil && (s.client == nil || len(s.client.Spec.Data[keyClientID]) == 0 || len(s.client.Spec.Data[keyClientSecret]) == 0) {
 		return nil, &checkError{ReasonClientSecretMissing, fmt.Sprintf("the Secret %q of spec.client.credentialsSecret does not hold %s and %s", p.Spec.Client.CredentialsSecret, keyClientID, keyClientSecret)}
