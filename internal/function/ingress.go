@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/controller"
+	"github.com/pyvvo/funcd/internal/edge/router"
 	"github.com/pyvvo/funcd/internal/route/owned"
 	"github.com/pyvvo/funcd/internal/store"
 )
@@ -18,13 +18,14 @@ import (
 const condIngressReady v1.ConditionType = "IngressReady"
 
 // syncRoute writes the Route of a Function whose ingress names a host or a path, deletes it when that address goes,
-// and sets IngressReady from it, or to ProviderNotFound while its oidc stance names no OIDCProvider (ADR-0335 Decision
-// 10). It reports whether the condition changed, so the pass writes the status.
+// and sets IngressReady from it, or to ProviderNotFound, ClientNotFound or ClientMismatch while its oidc stance cannot
+// sign callers in (ADR-0335 Decision 10, ADR-0376 Decision 3). It reports whether the condition changed, so the pass
+// writes the status.
 func (r *Reconciler) syncRoute(ctx context.Context, fn *v1.Function) (bool, error) {
 	name := owned.FunctionRouteName(fn.Name)
 	prev, had := fn.Status.Conditions.Get(condIngressReady)
 	ing := fn.Spec.Ingress
-	missing, err := r.missingProvider(ctx, fn)
+	refused, message, err := router.StanceRefusal(ctx, r.store, fn.Namespace, fn.Spec.Ingress.Stance(), "spec.ingress.auth")
 	if err != nil {
 		return false, err
 	}
@@ -33,8 +34,8 @@ func (r *Reconciler) syncRoute(ctx context.Context, fn *v1.Function) (bool, erro
 			return false, err
 		}
 		fn.Status.Conditions = slices.DeleteFunc(fn.Status.Conditions, func(c v1.Condition) bool { return c.Type == condIngressReady })
-		if missing != "" {
-			fn.Status.Conditions.Set(providerNotFound(fn, missing))
+		if refused != "" {
+			fn.Status.Conditions.Set(stanceRefused(fn, refused, message))
 			cur, _ := fn.Status.Conditions.Get(condIngressReady)
 			return !had || prev != cur, nil
 		}
@@ -69,53 +70,51 @@ func (r *Reconciler) syncRoute(ctx context.Context, fn *v1.Function) (bool, erro
 		}
 	}
 	cond.ObservedGeneration = fn.Generation
-	if missing != "" && cond.Reason != "RouteNotOwned" {
-		cond = providerNotFound(fn, missing)
+	if refused != "" && cond.Reason != "RouteNotOwned" {
+		cond = stanceRefused(fn, refused, message)
 	}
 	fn.Status.Conditions.Set(cond)
 	cur, _ := fn.Status.Conditions.Get(condIngressReady)
 	return !had || prev != cur, nil
 }
 
-// reasonProviderNotFound is an oidc stance that names no OIDCProvider of the Function's namespace (ADR-0335 Decision 10).
-const reasonProviderNotFound = "ProviderNotFound"
-
-func providerNotFound(fn *v1.Function, provider v1.ObjectName) v1.Condition {
-	return v1.Condition{Type: condIngressReady, Status: v1.ConditionFalse, Reason: reasonProviderNotFound, ObservedGeneration: fn.Generation,
-		Message: fmt.Sprintf("spec.ingress.auth.provider %q names no OIDCProvider of namespace %s", provider, fn.Namespace)}
-}
-
-// missingProvider is the OIDCProvider fn's own oidc stance names when its namespace does not hold it, else "".
-func (r *Reconciler) missingProvider(ctx context.Context, fn *v1.Function) (v1.ObjectName, error) {
-	provider, _, ok := fn.Spec.Ingress.Stance().OIDC()
-	if !ok {
-		return "", nil
-	}
-	_, err := r.store.Get(ctx, v1.KindOIDCProvider.GVK(), fn.Namespace, provider)
-	switch {
-	case fault.KindOf(err) == fault.NotFound:
-		return provider, nil
-	case err != nil:
-		return "", fault.Wrapf(err, fault.KindOf(err), "function.syncRoute", "get OIDCProvider %s/%s", fn.Namespace, provider)
-	}
-	return "", nil
+// stanceRefused is IngressReady while fn's own oidc stance cannot sign callers in: reason is ProviderNotFound,
+// ClientNotFound or ClientMismatch (ADR-0335 Decision 10, ADR-0376 Decision 3).
+func stanceRefused(fn *v1.Function, reason, message string) v1.Condition {
+	return v1.Condition{Type: condIngressReady, Status: v1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: fn.Generation}
 }
 
 // MapOIDCProvider maps an OIDCProvider event to the Functions of its namespace whose ingress.auth names it, so their
 // IngressReady follows it.
 func (r *Reconciler) MapOIDCProvider(ctx context.Context, obj v1.Object) []controller.Request {
+	return r.mapStances(ctx, obj, func(a *v1.RouteAuth, name v1.ObjectName) bool {
+		provider, _, ok := a.OIDC()
+		return ok && provider == name
+	})
+}
+
+// MapOIDCClient maps an OIDCClient event to the Functions of its namespace whose ingress.auth names it, so their
+// IngressReady follows it (ADR-0376 Decision 3).
+func (r *Reconciler) MapOIDCClient(ctx context.Context, obj v1.Object) []controller.Request {
+	return r.mapStances(ctx, obj, func(a *v1.RouteAuth, name v1.ObjectName) bool {
+		_, _, ok := a.OIDC()
+		return ok && a.Client == name
+	})
+}
+
+// mapStances maps an event of an object to the Functions of its namespace whose ingress.auth names it.
+func (r *Reconciler) mapStances(ctx context.Context, obj v1.Object, names func(a *v1.RouteAuth, name v1.ObjectName) bool) []controller.Request {
 	meta := obj.GetObjectMeta()
 	res, err := r.store.List(ctx, v1.KindFunction.GVK(), store.ListOptions{Namespace: meta.Namespace})
 	if err != nil {
-		r.logger.Warn("could not list the Functions an OIDCProvider change affects", "namespace", meta.Namespace, "provider", meta.Name, "err", err)
+		r.logger.Warn("could not list the Functions a sign-in change affects", "namespace", meta.Namespace, "kind",
+			obj.GroupVersionKind().Kind, "name", meta.Name, "err", err)
 		return nil
 	}
 	var out []controller.Request
 	for _, o := range res.Items {
-		if fn, ok := o.(*v1.Function); ok {
-			if provider, _, oidc := fn.Spec.Ingress.Stance().OIDC(); oidc && provider == meta.Name {
-				out = append(out, controller.Request{GVK: v1.KindFunction.GVK(), Namespace: fn.Namespace, Name: fn.Name})
-			}
+		if fn, ok := o.(*v1.Function); ok && names(fn.Spec.Ingress.Stance(), meta.Name) {
+			out = append(out, controller.Request{GVK: v1.KindFunction.GVK(), Namespace: fn.Namespace, Name: fn.Name})
 		}
 	}
 	return out

@@ -1,6 +1,6 @@
 # ADR-0376: An App declares its own sign-in client, which its Routes name
 
-- **Status**: Accepted (2026-12-19), by the decider, relayed by the IAM Studio session after both briefs and a YAML
+- **Status**: Reviewing (2026-12-19, implemented); Accepted (2026-12-19), by the decider, relayed by the IAM Studio session after both briefs and a YAML
   walk-through of `auth.client` on a Site, a Function's address and a Namespace's `edgeDefaults`, with the four points to
   confirm as proposed (point 1: any developer of the namespace may declare a client for now); after two rounds of an
   independent judge (a subagent), the second with no Blocker or Major, and its Minors folded

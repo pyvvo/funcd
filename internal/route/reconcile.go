@@ -1,8 +1,9 @@
 // Package route reconciles the Route resource (ADR-0110, F79): it validates each Route's
 // backends, Sets every backend-valid Route on the edge aggregator, which applies the claim rules
-// (Disabled, ReservedPath, HostRequired, HostReserved, RouteConflict, ProviderConflict) across every edge source
-// (ADR-0176, ADR-0240, ADR-0241, ADR-0335), and sets Ready/NotReady and status.host from the aggregator's verdicts. A
-// Route whose oidc stance names no OIDCProvider is Set refused, so it keeps its claims and answers 503 (ADR-0335).
+// (Disabled, ReservedPath, HostRequired, HostReserved, RouteConflict, ProviderConflict, ClientConflict) across every
+// edge source (ADR-0176, ADR-0240, ADR-0241, ADR-0335, ADR-0376), and sets Ready/NotReady and status.host from the
+// aggregator's verdicts. A Route whose oidc stance names no OIDCProvider, or no OIDCClient of it, is Set refused, so it
+// keeps its claims and answers 503 (ADR-0335, ADR-0376).
 package route
 
 import (
@@ -174,44 +175,39 @@ func (r *Reconciler) evaluate(ctx context.Context) ([]*v1.Route, map[routeKey]ev
 			continue
 		}
 		entry := compile(rt, sites)
-		missing, err := r.missingProvider(ctx, rt)
+		refused, message, err := r.refusal(ctx, rt)
 		if err != nil {
 			return nil, nil, nil, err
 		}
-		if missing != "" {
-			// ADR-0335 Decision 10: the entry keeps its claims and answers 503 on its paths.
-			entry.Refused = router.ReasonProviderNotFound
-			results[routeKey{rt.Namespace, rt.Name}] = evalResult{backendMissing: true, reason: router.ReasonProviderNotFound,
-				message: fmt.Sprintf("auth.provider %q names no OIDCProvider of namespace %s", missing, rt.Namespace)}
+		if refused != "" {
+			// ADR-0335 Decision 10, ADR-0376 Decision 3: the entry keeps its claims and answers 503 on its paths.
+			entry.Refused = refused
+			results[routeKey{rt.Namespace, rt.Name}] = evalResult{backendMissing: true, reason: refused, message: message}
 		}
 		entries = append(entries, entry)
 	}
 	return routes, results, entries, nil
 }
 
-// missingProvider returns the first OIDCProvider a rule's stance, else its Route's, names that rt's namespace does not
-// hold, "" when each exists (ADR-0335 Decision 10). A non-NotFound store error is propagated.
-func (r *Reconciler) missingProvider(ctx context.Context, rt *v1.Route) (v1.ObjectName, error) {
-	checked := map[v1.ObjectName]bool{}
+// refusal is why the first stance of rt that cannot sign callers in, a rule's, else its Route's, refuses the Route:
+// ProviderNotFound, ClientNotFound or ClientMismatch (ADR-0335 Decision 10, ADR-0376 Decision 3); "" when each can. A
+// non-NotFound store error is propagated.
+func (r *Reconciler) refusal(ctx context.Context, rt *v1.Route) (string, string, error) {
+	checked := map[v1.RouteAuth]bool{}
 	for i := range rt.Spec.Rules {
-		auth := rt.Spec.Rules[i].Auth
+		auth, field := rt.Spec.Rules[i].Auth, fmt.Sprintf("spec.rules[%d].auth", i)
 		if auth == nil {
-			auth = rt.Spec.Auth
+			auth, field = rt.Spec.Auth, "spec.auth"
 		}
-		name, _, ok := auth.OIDC()
-		if !ok || checked[name] {
+		if auth == nil || checked[*auth] {
 			continue
 		}
-		checked[name] = true
-		_, err := r.store.Get(ctx, v1.KindOIDCProvider.GVK(), rt.Namespace, name)
-		switch {
-		case fault.KindOf(err) == fault.NotFound:
-			return name, nil
-		case err != nil:
-			return "", fault.Wrapf(err, fault.KindOf(err), op, "get OIDCProvider %s/%s", rt.Namespace, name)
+		checked[*auth] = true
+		if reason, message, err := router.StanceRefusal(ctx, r.store, rt.Namespace, auth, field); err != nil || reason != "" {
+			return reason, message, err
 		}
 	}
-	return "", nil
+	return "", "", nil
 }
 
 // firstBackendProblem returns the NotReady reason+message for the first rule whose backend does not
@@ -395,6 +391,23 @@ func compile(rt *v1.Route, sites map[v1.ObjectName]servedSite) router.Entry {
 // MapOIDCProvider maps an OIDCProvider event to the Routes of its namespace whose stance names it, so a Route refused
 // for ProviderNotFound serves once the provider exists (ADR-0335 Decision 10).
 func MapOIDCProvider(st store.Store) controller.MapFunc {
+	return mapStances(st, func(a *v1.RouteAuth, name v1.ObjectName) bool {
+		provider, _, ok := a.OIDC()
+		return ok && provider == name
+	})
+}
+
+// MapOIDCClient maps an OIDCClient event to the Routes of its namespace whose stance names it, so a Route refused for
+// ClientNotFound or ClientMismatch serves once the client exists for its provider (ADR-0376 Decision 3).
+func MapOIDCClient(st store.Store) controller.MapFunc {
+	return mapStances(st, func(a *v1.RouteAuth, name v1.ObjectName) bool {
+		_, _, ok := a.OIDC()
+		return ok && a.Client == name
+	})
+}
+
+// mapStances maps an event of an object to the Routes of its namespace whose stance, or one of whose rules', names it.
+func mapStances(st store.Store, names func(a *v1.RouteAuth, name v1.ObjectName) bool) controller.MapFunc {
 	return func(ctx context.Context, obj v1.Object) []controller.Request {
 		meta := obj.GetObjectMeta()
 		list, err := st.List(ctx, v1.KindRoute.GVK(), store.ListOptions{Namespace: meta.Namespace})
@@ -404,23 +417,10 @@ func MapOIDCProvider(st store.Store) controller.MapFunc {
 		var reqs []controller.Request
 		for _, o := range list.Items {
 			rt, ok := o.(*v1.Route)
-			if ok && namesProvider(rt, meta.Name) {
+			if ok && (names(rt.Spec.Auth, meta.Name) || slices.ContainsFunc(rt.Spec.Rules, func(r v1.RouteRule) bool { return names(r.Auth, meta.Name) })) {
 				reqs = append(reqs, controller.Request{GVK: v1.KindRoute.GVK(), Namespace: rt.Namespace, Name: rt.Name})
 			}
 		}
 		return reqs
 	}
-}
-
-// namesProvider reports whether rt's stance or one of its rules' names provider.
-func namesProvider(rt *v1.Route, provider v1.ObjectName) bool {
-	if p, _, ok := rt.Spec.Auth.OIDC(); ok && p == provider {
-		return true
-	}
-	for i := range rt.Spec.Rules {
-		if p, _, ok := rt.Spec.Rules[i].Auth.OIDC(); ok && p == provider {
-			return true
-		}
-	}
-	return false
 }

@@ -22,12 +22,12 @@ stateDiagram-v2
     Degraded --> Deploying : a new spec
 ```
 
-An AppRevision freezes one spec, `Deploying` then `Ready` or `Failed`; only the reconciler writes it, and any other write answers 405.
-A second apply mid-rollout turns the older revision `Failed`, `Superseded`. A part's reconciler makes its children, and a refusal
-there shows as the part's Pending reason. A refusal at apply names `spec.<section>[i]` and stores nothing (ADR-0252 Decision 1,
-ADR-0219 Decision 7). A template renders on the client, so a bad value applies nothing (ADR-0217 Decision 7). A pause or a hold
-freezes whatever phase it finds; a hook call running then finishes and records nothing, so it is due again (ADR-0214 Decision 8). A
-part `Lagging` waits for a stack's approval or outputs, and the phases above leave it out
+An AppRevision freezes one spec, `Deploying` then `Ready` or `Failed`; any write but the reconciler's answers 405.
+A second apply mid-rollout fails the older one, `Superseded`. A part's reconciler makes its children; its refusal
+is the part's Pending reason. A refusal at apply names `spec.<section>[i]` and stores nothing (ADR-0252 Decision 1,
+ADR-0219 Decision 7). A template renders client-side: a bad value applies nothing (ADR-0217 Decision 7). A pause or a hold
+freezes the phase; a running hook call finishes unrecorded and is due again (ADR-0214 Decision 8). A
+`Lagging` part waits for a stack, outside the phases
 ([stack-rollout](../design/app/stack-rollout.md)). Neighbors: [Functions](functions.md), [Disaster recovery](disaster-recovery.md),
 [Services](services.md). New words: Waiting, Applying.
 
@@ -57,6 +57,7 @@ part `Lagging` waits for a stack's approval or outputs, and the phases above lea
 | A dropped part while a part lags | Stays `Pruning`, with no reason, until no part is `Lagging` | `runtime.supervisionPeriod` 10 s | `Pruning`, no reason | decided | ADR-0357 Decision 4, `TestScenarioAppPruneWaitsForLagging` |
 | `funcdctl app rollback <app> <n>` | Applies that revision's spec as a new number and returns. Keys, objects and the schema stay as they are, and a `deletion: delete` store pruned since comes back empty | none | `applied App <app> with the spec of <rev>` | accepted | ADR-0200 Decision 9 and Consequences, ADR-0236 Consequences, `TestScenarioAppRollback` |
 | An App deleted | The GC takes its parts, their children and its AppRevisions, and a `deletion: delete` store with its data. A `retain` store, a `ref` object, a Secret and a Backup stay | level by level | `deleted <Kind>/<name>`, `kept KVStore/<name>` | decided | ADR-0199 Decision 7, ADR-0222 Decision 3, `TestScenarioAppDeleteCollectsTree`, `TestScenarioBackupOutlivesApp` |
+| `oidcClients` | Parts as others, their Secrets undeclared | none | `OIDCClient/<n>` | decided | ADR-0376 Decision 2 |
 | An App's `addons` part | Written with the App's controller reference, Ready as another part at its generation, an engineless one `Lagging` until then; its lines name the add-on's kind, not `AddonObject` | none | `IdentityProvider/<name>` in `status.children` | decided | ADR-0337 Decisions 3 and 4, ADR-0357 Decision 1, `TestScenarioAddonPartReady` |
 | An engineless part not Ready at its generation | It is `Lagging` with its own reason, which the App's Ready, switch and deadline leave out, so the App rolls out on what is applied while a stack waits for its approval | none | `Lagging` AwaitingApproval in `status.children` | decided | ADR-0357 Decision 1, `TestScenarioAppStackApprovalNeverFails`, `TestScenarioAppStackChangeKeepsAppliedState` |
 | An `addons` entry refused | A kind no Addon registers, a config its kind's schema refuses, or a Secret the App does not declare | none | 400 naming `spec.addons[<i>]` | decided | ADR-0337 Decision 3, `TestScenarioAddonPartRefused` |

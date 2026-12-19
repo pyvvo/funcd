@@ -175,6 +175,16 @@ func registerOIDCProvider(api huma.API, h Handlers) {
 	})
 }
 
+// ===== OIDCClient (namespaced) — ADR-0376, FEAT-0018 =====
+
+func registerOIDCClient(api huma.API, h Handlers) {
+	registerNamespacedCRUD(api, crudRoutes[v1.OIDCClient]{
+		kind: "OIDCClient", kinds: "OIDCClients", path: "oidcclients",
+		list: h.ListOIDCClients, create: h.CreateOIDCClient, get: h.GetOIDCClient,
+		replace: h.ReplaceOIDCClient, remove: h.DeleteOIDCClient, cases: &kindCases{},
+	})
+}
+
 // ===== Role + RolesAssignment (namespaced) — ADR-0136, FEAT-0008/F101 =====
 
 func registerRole(api huma.API, h Handlers) {

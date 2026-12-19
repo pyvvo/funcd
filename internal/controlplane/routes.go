@@ -29,6 +29,7 @@ func RegisterRoutes(api huma.API, h Handlers) {
 	registerSQLDatabase(api, h)
 	registerIdentity(api, h)
 	registerOIDCProvider(api, h)
+	registerOIDCClient(api, h)
 	registerRole(api, h)
 	registerRolesAssignment(api, h)
 	registerSite(api, h)

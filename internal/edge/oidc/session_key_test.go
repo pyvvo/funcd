@@ -99,7 +99,7 @@ func TestScenarioOidcSessionKeyRenewed(t *testing.T) {
 	require.Equal(t, http.StatusServiceUnavailable, h.signedInGet(), "no key until the next pass")
 	src, err := read(h.ctx, h.st, h.addons, staging, sso)
 	require.NoError(t, err)
-	_, cerr := src.check()
+	_, cerr := src.check("")
 	require.NotNil(t, cerr, "the edge's check refuses the absent Secret")
 	require.Equal(t, ReasonSessionSecretMissing, cerr.reason)
 	require.Contains(t, cerr.message, string(generatedSession))

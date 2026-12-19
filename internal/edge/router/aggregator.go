@@ -75,6 +75,16 @@ const ReasonProviderConflict = "ProviderConflict"
 // answers 503 (ADR-0335 Decision 10).
 const ReasonProviderNotFound = "ProviderNotFound"
 
+// The reasons of an entry whose oidc stance's client cannot sign callers in, each keeping the entry's claims, which
+// answer 503 (ADR-0376 Decision 3): ClientNotFound names no OIDCClient of the namespace, ClientMismatch names one of
+// another provider, and ClientConflict, which the aggregator sets after ProviderConflict, uses another client than an
+// earlier entry of its host, unset included, or two itself.
+const (
+	ReasonClientNotFound = "ClientNotFound"
+	ReasonClientMismatch = "ClientMismatch"
+	ReasonClientConflict = "ClientConflict"
+)
+
 // routeSource is the Route reconciler's source key: until it has Set once, no entry of a later kind rank is
 // programmed (ADR-0176 Decision 6).
 const routeSource = "routes"
@@ -219,8 +229,9 @@ type heldClaim struct {
 
 // arbitrate rules on every entry of sources in (namespace, owned, name, kind rank) order, every entry that is not
 // owned first within a namespace (ADR-0241 Decision 7): Disabled, else ReservedPath, else HostRequired, else
-// HostReserved, else EdgeStarting, else RouteConflict, else ProviderConflict, programmed refused with its claims, else
-// programmed (ADR-0240 Decision 5, ADR-0241 Decision 6, ADR-0335 Decision 3).
+// HostReserved, else EdgeStarting, else RouteConflict, else ProviderConflict, else ClientConflict, either programmed
+// refused with its claims, else programmed (ADR-0240 Decision 5, ADR-0241 Decision 6, ADR-0335 Decision 3, ADR-0376
+// Decision 3).
 // It returns the slots in source-key order, each slot's verdict, the programmed entries in ruling order and the
 // reserved namespace hosts. The caller must hold a.mu.
 func (a *Aggregator) arbitrate(ctx context.Context, sources map[string][]Entry, routesSet bool) ([]slot, []Verdict, []Entry, []string, error) {
@@ -287,9 +298,9 @@ func (a *Aggregator) arbitrate(ctx context.Context, sources map[string][]Entry, 
 				v.Message = fmt.Sprintf("conflicts with %s %s/%s on (host, path, method)", winner.Kind, winner.Namespace, winner.Name)
 			default:
 				e := s.entry
-				if msg, conflict := providerConflict(providers, e, nd.OIDC); conflict {
-					v.Reason, v.Message = ReasonProviderConflict, msg
-					e.Refused = ReasonProviderConflict
+				if reason, msg := providerConflict(providers, e, nd.OIDC); reason != "" {
+					v.Reason, v.Message = reason, msg
+					e.Refused = reason
 				}
 				hold(held, e)
 				programmed = append(programmed, e)
@@ -391,44 +402,65 @@ func reservedPath(e Entry) (string, bool) {
 	return "", false
 }
 
-// hostProvider is the OIDCProvider a host's first entry that names one names (ADR-0335 Decision 3), and that entry.
+// hostProvider is the OIDCProvider and the OIDCClient, "" for the provider's own, that a host's first entry naming a
+// provider uses (ADR-0335 Decision 3, ADR-0376 Decision 3), and that entry.
 type hostProvider struct {
 	namespace v1.NamespaceName
 	name      v1.ObjectName
+	client    v1.ObjectName
 	owner     Owner
 }
 
-// providerConflict reports whether e uses another OIDCProvider than an earlier entry of its host, or two itself;
-// else it records what e uses. A rule that sets no stance, on an entry that sets none, uses inherited, its
-// namespace's, unless it is an upstream row, which the namespace's stance never reaches (ADR-0335 Decisions 2 and
-// 3). An entry already refused uses none.
-func providerConflict(providers map[string]hostProvider, e Entry, inherited *OIDCAuth) (string, bool) {
+// providerConflict reports why e is refused: ProviderConflict when it uses another OIDCProvider than an earlier entry of
+// its host, or two itself, else ClientConflict when it uses another client of that provider, the provider's own
+// included, or two itself; else it records what e uses and returns "". A rule that sets no stance, on an entry that
+// sets none, uses inherited, its namespace's, unless it is an upstream row, which the namespace's stance never reaches
+// (ADR-0335 Decisions 2 and 3). An entry already refused uses none.
+func providerConflict(providers map[string]hostProvider, e Entry, inherited *OIDCAuth) (reason, message string) {
 	if e.Refused != "" {
-		return "", false
+		return "", ""
 	}
-	var named *hostProvider
+	var uses []hostProvider
 	for _, r := range e.Rules {
 		auth, oidc := ruleStance(e, r)
 		if auth == "" && r.Upstream == "" && inherited != nil {
 			auth, oidc = v1.AuthOIDC, inherited
 		}
-		if auth != v1.AuthOIDC || oidc == nil {
-			continue
+		if auth == v1.AuthOIDC && oidc != nil {
+			uses = append(uses, hostProvider{namespace: e.Namespace, name: oidc.Provider, client: oidc.Client, owner: e.Owner})
 		}
-		p := hostProvider{namespace: e.Namespace, name: oidc.Provider, owner: e.Owner}
-		if first, ok := providers[e.Host]; ok && (first.namespace != p.namespace || first.name != p.name) {
-			return fmt.Sprintf("uses OIDCProvider %s/%s on host %q, where %s %s/%s uses %s/%s", p.namespace, p.name,
-				e.Host, first.owner.Kind, first.owner.Namespace, first.owner.Name, first.namespace, first.name), true
-		}
-		if named != nil && named.name != p.name {
-			return fmt.Sprintf("uses two OIDCProviders on host %q, %s and %s", e.Host, named.name, p.name), true
-		}
-		named = &p
 	}
-	if _, ok := providers[e.Host]; named != nil && !ok {
-		providers[e.Host] = *named
+	first, held := providers[e.Host]
+	for i, p := range uses {
+		if held && (first.namespace != p.namespace || first.name != p.name) {
+			return ReasonProviderConflict, fmt.Sprintf("uses OIDCProvider %s/%s on host %q, where %s %s/%s uses %s/%s", p.namespace,
+				p.name, e.Host, first.owner.Kind, first.owner.Namespace, first.owner.Name, first.namespace, first.name)
+		}
+		if i > 0 && uses[i-1].name != p.name {
+			return ReasonProviderConflict, fmt.Sprintf("uses two OIDCProviders on host %q, %s and %s", e.Host, uses[i-1].name, p.name)
+		}
 	}
-	return "", false
+	for i, p := range uses {
+		if held && first.client != p.client {
+			return ReasonClientConflict, fmt.Sprintf("uses %s on host %q, where %s %s/%s uses %s", clientOf(p), e.Host,
+				first.owner.Kind, first.owner.Namespace, first.owner.Name, clientOf(first))
+		}
+		if i > 0 && uses[i-1].client != p.client {
+			return ReasonClientConflict, fmt.Sprintf("uses two clients on host %q, %s and %s", e.Host, clientOf(uses[i-1]), clientOf(p))
+		}
+	}
+	if len(uses) > 0 && !held {
+		providers[e.Host] = uses[0]
+	}
+	return "", ""
+}
+
+// clientOf names the client p uses, for a message.
+func clientOf(p hostProvider) string {
+	if p.client == "" {
+		return fmt.Sprintf("the own client of OIDCProvider %s/%s", p.namespace, p.name)
+	}
+	return fmt.Sprintf("OIDCClient %s/%s", p.namespace, p.client)
 }
 
 func claimKey(host, path string) string { return host + "\x00" + path }

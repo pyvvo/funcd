@@ -1362,21 +1362,30 @@ func (p *Platform) callbacks() oidc.Callbacks {
 	}}
 }
 
-// registerSignIn registers the OIDCProvider kind's one reconciler, which re-runs on a change of a Route, a workload,
-// a Namespace or a Secret of its namespace (ADR-0336 Decision 3), the Namespace check of edgeDefaults.auth, and the
-// watches that move a Route's or a Function's ProviderNotFound (ADR-0335 Decision 10).
+// registerSignIn registers the one reconciler of the OIDCProvider and OIDCClient kinds, which re-runs on a change of a
+// Route, a workload, a Namespace or a Secret of its namespace, a client on one of its provider too (ADR-0336 Decision
+// 3, ADR-0376 Decision 5), the Namespace check of edgeDefaults.auth, and the watches that move a Route's or a
+// Function's ProviderNotFound, ClientNotFound and ClientMismatch (ADR-0335 Decision 10, ADR-0376 Decision 3).
 func (p *Platform) registerSignIn(ctrl *controller.Controller, fns *function.Reconciler) {
 	c := p.cfg
-	ctrl.Register(v1.KindOIDCProvider.GVK(), oidc.NewReconciler(oidc.ReconcilerDeps{Store: c.store, CallbackURL: p.callbacks().URL,
+	rec := oidc.NewReconciler(oidc.ReconcilerDeps{Store: c.store, CallbackURL: p.callbacks().URL,
 		Client: oidc.BackChannelClient(c.oidcBackChannel), Held: c.nsGate(), SupervisionPeriod: c.pacing.SupervisionPeriod,
-		BaseDomain: c.baseDomain, Addons: storedAddons{c.store}, Logger: p.logger}))
+		BaseDomain: c.baseDomain, Addons: storedAddons{c.store}, Logger: p.logger})
+	ctrl.Register(v1.KindOIDCProvider.GVK(), rec)
+	ctrl.Register(v1.KindOIDCClient.GVK(), rec)
 	for _, k := range []v1.Kind{v1.KindRoute, v1.KindFunction, v1.KindSite, v1.KindNamespace, v1.KindSecret, v1.KindAddonObject} {
 		ctrl.Watches(k.GVK(), oidc.MapProviders(c.store))
+		ctrl.Watches(k.GVK(), oidc.MapClients(c.store))
 	}
+	ctrl.Watches(v1.KindOIDCProvider.GVK(), oidc.MapClients(c.store))
 	ctrl.Register(v1.KindNamespace.GVK(), oidc.NewNamespaceCheck(c.store, p.logger))
-	ctrl.Watches(v1.KindOIDCProvider.GVK(), oidc.MapProviderNamespace)
+	for _, k := range []v1.Kind{v1.KindOIDCProvider, v1.KindOIDCClient} {
+		ctrl.Watches(k.GVK(), oidc.MapProviderNamespace)
+	}
 	ctrl.Watches(v1.KindOIDCProvider.GVK(), route.MapOIDCProvider(c.store))
+	ctrl.Watches(v1.KindOIDCClient.GVK(), route.MapOIDCClient(c.store))
 	ctrl.Watches(v1.KindOIDCProvider.GVK(), fns.MapOIDCProvider)
+	ctrl.Watches(v1.KindOIDCClient.GVK(), fns.MapOIDCClient)
 }
 
 // Addr returns the bound control-plane address (host:port), available after New.

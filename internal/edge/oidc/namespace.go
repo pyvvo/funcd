@@ -3,7 +3,6 @@ package oidc
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"slices"
 
@@ -14,11 +13,13 @@ import (
 	"github.com/pyvvo/funcd/internal/store"
 )
 
-// CondEdgeDefaultsReady is a Namespace's condition while its edgeDefaults.auth names no OIDCProvider of the namespace:
-// False, ProviderNotFound (ADR-0335 Decision 10). It is absent otherwise.
+// CondEdgeDefaultsReady is a Namespace's condition while its edgeDefaults.auth names no OIDCProvider of the namespace,
+// False with ProviderNotFound (ADR-0335 Decision 10), or no OIDCClient of it, ClientNotFound or ClientMismatch (ADR-0376
+// Decision 3). It is absent otherwise.
 const CondEdgeDefaultsReady = v1.ConditionType("EdgeDefaultsReady")
 
-// NamespaceCheck is the Namespace kind's reconciler: it reports an edgeDefaults.auth that names a missing OIDCProvider.
+// NamespaceCheck is the Namespace kind's reconciler: it reports an edgeDefaults.auth that names a missing OIDCProvider,
+// or an OIDCClient that is missing or another provider's.
 type NamespaceCheck struct {
 	store store.Store
 	log   *slog.Logger
@@ -51,19 +52,13 @@ func (c *NamespaceCheck) Reconcile(ctx context.Context, req controller.Request) 
 	if d := n.Spec.EdgeDefaults; d != nil {
 		stance = d.Auth.RouteAuth()
 	}
-	missing := ""
-	if provider, _, ok := stance.OIDC(); ok {
-		_, err := c.store.Get(ctx, v1.KindOIDCProvider.GVK(), v1.NamespaceName(n.Name), provider)
-		switch {
-		case fault.KindOf(err) == fault.NotFound:
-			missing = string(provider)
-		case err != nil:
-			return controller.Result{}, fault.Wrapf(err, fault.KindOf(err), op, "get OIDCProvider %s/%s", n.Name, provider)
-		}
+	refused, message, err := router.StanceRefusal(ctx, c.store, v1.NamespaceName(n.Name), stance, "spec.edgeDefaults.auth")
+	if err != nil {
+		return controller.Result{}, fault.Wrapf(err, fault.KindOf(err), op, "check Namespace %s", n.Name)
 	}
-	if missing != "" {
-		n.Status.Conditions.Set(v1.Condition{Type: CondEdgeDefaultsReady, Status: v1.ConditionFalse, Reason: router.ReasonProviderNotFound,
-			Message: fmt.Sprintf("spec.edgeDefaults.auth.provider %q names no OIDCProvider of the namespace", missing), ObservedGeneration: n.Generation})
+	if refused != "" {
+		n.Status.Conditions.Set(v1.Condition{Type: CondEdgeDefaultsReady, Status: v1.ConditionFalse, Reason: refused, Message: message,
+			ObservedGeneration: n.Generation})
 	} else {
 		n.Status.Conditions = slices.DeleteFunc(n.Status.Conditions, func(c v1.Condition) bool { return c.Type == CondEdgeDefaultsReady })
 	}
@@ -79,7 +74,7 @@ func (c *NamespaceCheck) Reconcile(ctx context.Context, req controller.Request) 
 	return controller.Result{}, nil
 }
 
-// MapProviderNamespace maps an OIDCProvider event to its Namespace's check.
+// MapProviderNamespace maps an OIDCProvider's or an OIDCClient's event to its Namespace's check.
 func MapProviderNamespace(_ context.Context, obj v1.Object) []controller.Request {
 	return []controller.Request{{GVK: v1.KindNamespace.GVK(), Name: v1.ObjectName(obj.GetObjectMeta().Namespace)}}
 }
@@ -87,20 +82,26 @@ func MapProviderNamespace(_ context.Context, obj v1.Object) []controller.Request
 // MapProviders maps an event of an object whose stance or Secret a provider may read, a Route, a workload, a Secret or
 // a Namespace, to every OIDCProvider of its namespace: a watch event carries no prior state, so an object that no
 // longer names a provider still re-runs it.
-func MapProviders(st store.Store) controller.MapFunc {
+func MapProviders(st store.Store) controller.MapFunc { return mapEvery(st, v1.KindOIDCProvider) }
+
+// MapClients maps such an event, or one of an OIDCProvider, to every OIDCClient of its namespace (ADR-0376 Decision 5).
+func MapClients(st store.Store) controller.MapFunc { return mapEvery(st, v1.KindOIDCClient) }
+
+// mapEvery maps an event to every object of kind in the event's namespace, a Namespace's own name for a Namespace.
+func mapEvery(st store.Store, kind v1.Kind) controller.MapFunc {
 	return func(ctx context.Context, obj v1.Object) []controller.Request {
 		meta := obj.GetObjectMeta()
 		ns := meta.Namespace
 		if obj.GroupVersionKind().Kind == v1.KindNamespace {
 			ns = v1.NamespaceName(meta.Name)
 		}
-		list, err := st.List(ctx, v1.KindOIDCProvider.GVK(), store.ListOptions{Namespace: ns})
+		list, err := st.List(ctx, kind.GVK(), store.ListOptions{Namespace: ns})
 		if err != nil {
 			return nil
 		}
 		reqs := make([]controller.Request, 0, len(list.Items))
 		for _, o := range list.Items {
-			reqs = append(reqs, controller.Request{GVK: v1.KindOIDCProvider.GVK(), Namespace: ns, Name: o.GetObjectMeta().Name})
+			reqs = append(reqs, controller.Request{GVK: kind.GVK(), Namespace: ns, Name: o.GetObjectMeta().Name})
 		}
 		return reqs
 	}

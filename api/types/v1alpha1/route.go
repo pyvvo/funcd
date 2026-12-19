@@ -40,7 +40,9 @@ type RouteSpec struct {
 type RouteAuth struct {
 	Mode AuthMode `json:"mode,omitempty" doc:"How the edge checks callers. authenticated requires a bearer token, or an X-Api-Key header, of an identity that RBAC lets get Functions in the namespace: 401 without a valid one, 403 when it may not; while server.auth.edge is off, every caller gets 401. open lets anonymous callers in. oidc signs callers in with the OIDCProvider that provider names, and passes the signed-in user to the code behind it in the X-Funcd-Principal headers. Empty takes the enclosing stance, if any, else the namespace's spec.edgeDefaults.auth.mode, else open."`
 	// Provider and Unauthenticated are the oidc stance's (ADR-0335 Decision 2), refused with another mode.
-	Provider        ObjectName      `json:"provider,omitempty" doc:"With mode oidc, the OIDCProvider of the namespace that signs callers in; required with oidc and refused with another mode."`
+	Provider ObjectName `json:"provider,omitempty" doc:"With mode oidc, the OIDCProvider of the namespace that signs callers in; required with oidc and refused with another mode."`
+	// Client names the OIDCClient the host signs in with (ADR-0376 Decision 3).
+	Client          ObjectName      `json:"client,omitempty" doc:"With mode oidc, an OIDCClient of the provider that the host signs in with; unset, the provider's own client. Refused with another mode."`
 	Unauthenticated Unauthenticated `json:"unauthenticated,omitempty" doc:"With mode oidc, what a call that is not signed in gets: redirect, the default, sends a GET or HEAD navigation to the provider with 302 and gives any other call 401; 401 gives every such call 401; allow passes every call, with no principal. Refused with another mode."`
 }
 
@@ -56,7 +58,7 @@ func (a *RouteAuth) validate(op, field string) error {
 	if a == nil {
 		return nil
 	}
-	return validateStance(op, field, a.Mode, a.Provider, a.Unauthenticated)
+	return validateStance(op, field, a.Mode, a.Provider, a.Unauthenticated, a.Client)
 }
 
 // AuthMode selects whether the edge authenticates the caller for a target (ADR-0113, F77).

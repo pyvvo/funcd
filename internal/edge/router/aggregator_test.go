@@ -578,3 +578,61 @@ func TestScenarioOidcInheritedProvider(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, router.ReasonProviderConflict, m.Refused, "zz keeps /b and answers 503")
 }
+
+func clientEntry(name, host, path string, provider, client v1.ObjectName) router.Entry {
+	e := oidcEntry("staging", name, host, path, provider)
+	e.OIDC.Client = client
+	return e
+}
+
+// ADR-0376 Decision 3: a host's entries use one client, the provider's own included; a later one using another, or one
+// using two, is ClientConflict, after ProviderConflict, and keeps its claims refused, so its paths answer 503.
+func TestAggregator_ClientConflictKeepsItsClaims(t *testing.T) {
+	t.Parallel()
+	rtr := router.New()
+	a := router.NewAggregator(rtr, nil, nil, "", nil)
+	two := clientEntry("two", "notes.example.com", "/c", "sso", "notes")
+	two.Rules = append(two.Rules, router.CompiledRule{Path: "/d", Function: "fn", Auth: v1.AuthOIDC,
+		OIDC: &router.OIDCAuth{Provider: "sso", Client: "other"}})
+	both := clientEntry("both", "notes.example.com", "/e", "sso", "other")
+	both.Rules = append(both.Rules, router.CompiledRule{Path: "/f", Function: "fn", Auth: v1.AuthOIDC, OIDC: &router.OIDCAuth{Provider: "public"}})
+	got := map[v1.ObjectName]string{}
+	for _, v := range set(t, a, "routes",
+		clientEntry("notes", "notes.example.com", "/", "sso", "notes"),
+		clientEntry("same", "notes.example.com", "/s", "sso", "notes"),
+		clientEntry("zz", "notes.example.com", "/b", "sso", "other"),
+		oidcEntry("staging", "own", "notes.example.com", "/o", "sso"),
+		two,
+		both,
+		oidcEntry("staging", "www", "www.example.com", "/", "sso"),
+		clientEntry("wwx", "www.example.com", "/x", "sso", "notes"),
+	) {
+		got[v.Owner.Name] = v.Reason
+	}
+	require.Equal(t, map[v1.ObjectName]string{"notes": "", "same": "", "zz": router.ReasonClientConflict,
+		"own": router.ReasonClientConflict, "two": router.ReasonClientConflict, "both": router.ReasonProviderConflict,
+		"www": "", "wwx": router.ReasonClientConflict}, got)
+	m, ok := rtr.Resolve("notes.example.com", "/b/x", "GET")
+	require.True(t, ok)
+	require.Equal(t, router.ReasonClientConflict, m.Refused, "zz keeps /b")
+	m, _ = rtr.Resolve("notes.example.com", "/x", "GET")
+	require.Empty(t, m.Refused)
+	require.Equal(t, &router.OIDCAuth{Provider: "sso", Client: "notes"}, m.OIDC, "the row carries the host's client")
+}
+
+// ADR-0376 Decision 3: a rule with no stance uses its namespace's client with its provider.
+func TestAggregator_InheritedClientConflicts(t *testing.T) {
+	t.Parallel()
+	rtr := router.New()
+	a := router.NewAggregator(rtr, func(context.Context, v1.NamespaceName) (router.NamespaceDefaults, error) {
+		return router.NamespaceDefaults{Mode: v1.ExposureImplicit, OIDC: &router.OIDCAuth{Provider: "sso", Client: "notes"}}, nil
+	}, nil, "", nil)
+	shop := router.Entry{Namespace: "staging", Host: "shop.example.com", Rules: []router.CompiledRule{{Path: "/", Function: "fn"}},
+		Owner: router.Owner{Kind: v1.KindRoute, Namespace: "staging", Name: "shop"}}
+	got := map[v1.ObjectName]string{}
+	for _, v := range set(t, a, "routes", shop, oidcEntry("staging", "zz", "shop.example.com", "/b", "sso"),
+		clientEntry("same", "shop.example.com", "/s", "sso", "notes")) {
+		got[v.Owner.Name] = v.Reason
+	}
+	require.Equal(t, map[v1.ObjectName]string{"shop": "", "zz": router.ReasonClientConflict, "same": ""}, got)
+}

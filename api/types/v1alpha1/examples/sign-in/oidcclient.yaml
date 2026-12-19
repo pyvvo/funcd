@@ -1,0 +1,24 @@
+# region oidcclient
+apiVersion: funcd.io/v1alpha1
+kind: App
+metadata:
+  name: notes
+  namespace: default
+  resourceGroup: rg1
+spec:
+  oidcClients:
+    - name: notes
+      provider: sso
+      displayName: Notes
+  routes:
+    - name: notes
+      host: 127.0.0.1
+      auth:
+        mode: oidc
+        provider: sso
+        client: notes
+      rules:
+        - path: /
+          backend:
+            function: devices-api
+# endregion oidcclient

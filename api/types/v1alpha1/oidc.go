@@ -169,13 +169,16 @@ func UnderAuthPath(p string) bool {
 	return p == AuthPath || strings.HasPrefix(p, AuthPath+"/")
 }
 
-// validateStance checks an edge stance (ADR-0113, ADR-0335 Decision 2): its mode, the provider oidc requires and
-// unauthenticated, both of which another mode refuses.
-func validateStance(op, field string, mode AuthMode, provider ObjectName, un Unauthenticated) error {
+// validateStance checks an edge stance (ADR-0113, ADR-0335 Decision 2): its mode, the provider oidc requires,
+// unauthenticated and the client (ADR-0376 Decision 3), all of which another mode refuses.
+func validateStance(op, field string, mode AuthMode, provider ObjectName, un Unauthenticated, client ObjectName) error {
 	switch mode {
 	case "", AuthAuthenticated, AuthOpen:
 		if provider != "" || un != "" {
 			return fault.Invalidf(op, "%s.provider and %s.unauthenticated are only for mode oidc", field, field)
+		}
+		if client != "" {
+			return fault.Invalidf(op, "%s.client is only for mode oidc", field)
 		}
 		return nil
 	case AuthOIDC:
@@ -187,6 +190,9 @@ func validateStance(op, field string, mode AuthMode, provider ObjectName, un Una
 	}
 	if !dnsLabel.MatchString(string(provider)) {
 		return fault.Invalidf(op, "%s.provider %q is not a valid DNS-1123 label", field, provider)
+	}
+	if client != "" && !dnsLabel.MatchString(string(client)) {
+		return fault.Invalidf(op, "%s.client %q is not a valid DNS-1123 label", field, client)
 	}
 	switch un {
 	case "", UnauthenticatedRedirect, Unauthenticated401, UnauthenticatedAllow:

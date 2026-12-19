@@ -195,6 +195,9 @@ func entries(a *v1.App) []entry {
 	for i, e := range s.SQL {
 		add("sql", v1.KindSQLDatabase, i, e.Name, e.Ref, e.Deletion)
 	}
+	for i, e := range s.OIDCClients {
+		add("oidcClients", v1.KindOIDCClient, i, e.Name, e.Ref, "")
+	}
 	for i, e := range s.Addons {
 		add("addons", v1.KindAddonObject, i, e.Name, e.Ref, "")
 		out[len(out)-1].shown = v1.Kind(e.Kind)
