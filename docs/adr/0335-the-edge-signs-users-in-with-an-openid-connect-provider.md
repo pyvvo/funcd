@@ -9,6 +9,9 @@
   navigation whose namespace `X-Funcd-Namespace` chose gets 401 (Decision 2); the refusals answer 400, and a host's
   entries use one provider, named or inherited (Decision 3); the Namespace's condition is `EdgeDefaultsReady`, and
   ADR-0336's is `ClientSynced` (Decision 10)
+- **Superseded in part by**: [ADR-0375](0375-funcd-generates-an-oidcproviders-session-key-when-none-is-set.md)
+  (2026-12-19) — Decision 1, its `sessionSecret` clause, and Decision 10, its first checks (`SessionSecretMissing`,
+  `SessionKeyInvalid`)
 - **Date**: 2026-11-19
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, auth, oidc, shims
