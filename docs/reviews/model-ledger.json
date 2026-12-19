@@ -15643,5 +15643,20 @@
     "dod_total": 12,
     "report": "docs/reviews/issue-1624-fix-claude-opus-5-5.md",
     "notes": "Self-review (not independent): execfile.Write holds syscall.ForkLock for reading; revert and lock-after-write mutant fail; Linux run 227 ETXTBSY without, 0 with; plugin-test sibling fixed; gate not run (battery), CI pending"
+  },
+  {
+    "date": "2026-12-19",
+    "adr": "0375",
+    "phase": "implementation",
+    "model": "claude-opus-5-5",
+    "verdict": "pass",
+    "blockers": 0,
+    "majors": 0,
+    "minors": 1,
+    "model_attributed": 1,
+    "dod_passed": 6,
+    "dod_total": 8,
+    "report": "docs/reviews/adr-0375-implementation-claude-opus-5-5.md",
+    "notes": "pass; Minor (model): no test of SecretIssueFailed or SessionKeyInvalid on the generated session Secret; gate and CI left to the PR (env)"
   }
 ]

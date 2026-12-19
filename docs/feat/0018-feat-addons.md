@@ -39,7 +39,7 @@ F262 builds on F261.
 | F260 | **Add-ons under `funcdctl dev`**: dev runs an add-on's image on the local Docker or containerd, so an App that uses an add-on runs on a laptop as on a server | F258 | [ADR-0334](../adr/0334-funcdctl-dev-runs-add-on-images.md) | implemented |
 | F261 | **An edge that signs users in**: a Route, a workload's address or a whole namespace asks its callers to sign in with an OpenID Connect provider, and the code behind it reads who they are from the request, with no sign-in code of its own | — | [ADR-0335](../adr/0335-the-edge-signs-users-in-with-an-openid-connect-provider.md) | implemented |
 | F262 | **Sign-in clients registered by funcd**: funcd registers and updates the edge's client at a provider that allows it, registers it again when the provider loses it, and keeps its secret, so no client is created by hand | F261 | [ADR-0336](../adr/0336-funcd-registers-the-edges-sign-in-client.md) | implemented |
-| F280 | **Session keys funcd generates**: an OIDCProvider with no session key gets one that funcd generates and keeps, so no key is made by hand | F261 | [ADR-0375](../adr/0375-funcd-generates-an-oidcproviders-session-key-when-none-is-set.md) | reviewing |
+| F280 | **Session keys funcd generates**: an OIDCProvider with no session key gets one that funcd generates and keeps, so no key is made by hand | F261 | [ADR-0375](../adr/0375-funcd-generates-an-oidcproviders-session-key-when-none-is-set.md) | implemented |
 
 ## How it lands on funcd (high level)
 
