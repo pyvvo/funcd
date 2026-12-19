@@ -2,6 +2,7 @@ package oidc
 
 import (
 	"bytes"
+	"context"
 	"log/slog"
 	"net/http"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/ownedstore"
+	"github.com/pyvvo/funcd/internal/store"
 )
 
 // generatedSession is the Secret funcd generates for sso, which has no sessionSecret (ADR-0375 Decision 1).
@@ -141,4 +143,54 @@ func TestScenarioOidcSessionKeyCollected(t *testing.T) {
 	require.Equal(t, p.Name, controllerRef.Name)
 	require.Equal(t, p.UID, controllerRef.UID)
 	require.True(t, controllerRef.BlockOwnerDeletion)
+}
+
+// refuseSecretCreate is a store whose creates of a Secret fail, as a full or refusing store would.
+type refuseSecretCreate struct{ store.Store }
+
+func (s refuseSecretCreate) Create(ctx context.Context, obj v1.Object) (v1.Object, error) {
+	if obj.GroupVersionKind().Kind == v1.KindSecret {
+		return nil, fault.Unavailablef("test", "the store refuses the write")
+	}
+	return s.Store.Create(ctx, obj)
+}
+
+// ADR-0375 Decision 10: a failed create of the generated Secret is SecretIssueFailed, naming it, and nothing is written.
+func TestOidcSessionKeyIssueFailed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, harnessOptions{})
+	h.withGeneratedKey()
+	h.rec.store = refuseSecretCreate{h.st}
+	c := condition(h.pass(sso), condReady)
+	require.Equal(t, v1.ConditionFalse, c.Status)
+	require.Equal(t, ReasonSecretIssueFailed, c.Reason, c.Message)
+	require.Contains(t, c.Message, string(generatedSession))
+	_, err := h.st.Get(h.ctx, v1.KindSecret.GVK(), staging, generatedSession)
+	require.Equal(t, fault.NotFound, fault.KindOf(err))
+	require.Equal(t, http.StatusServiceUnavailable, h.signedInGet())
+}
+
+// ADR-0375 Decision 10: an owned generated Secret with no SESSION_KEY, or a key that is not 32 bytes, is
+// SessionKeyInvalid, and no pass repairs it.
+func TestOidcSessionKeyInvalidOwned(t *testing.T) {
+	t.Parallel()
+	for why, key := range map[string][]byte{"no SESSION_KEY": nil, "a 16-byte key": sessionKey()[:16]} {
+		t.Run(why, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, harnessOptions{})
+			h.withGeneratedKey()
+			h.pass(sso)
+			sec := h.secret(generatedSession)
+			sec.Spec.Data = map[string][]byte{}
+			if key != nil {
+				sec.Spec.Data[keySessionKey] = key
+			}
+			h.update(sec)
+			c := condition(h.pass(sso), condReady)
+			require.Equal(t, ReasonSessionKeyInvalid, c.Reason, c.Message)
+			require.Contains(t, c.Message, string(generatedSession))
+			require.Equal(t, key, h.secret(generatedSession).Spec.Data[keySessionKey], "no pass writes over it")
+			require.Equal(t, http.StatusServiceUnavailable, h.signedInGet())
+		})
+	}
 }
