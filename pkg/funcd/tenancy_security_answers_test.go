@@ -324,3 +324,22 @@ func TestOIDCProviderAnswersMatrix(t *testing.T) {
 	postFixture(t, e, k)
 	runMatrix(t, k.sharedRows(e))
 }
+
+// oidcClientFixture is OIDCClient name of default, a client of the provider sso.
+func oidcClientFixture(name v1.ObjectName) *v1.OIDCClient {
+	c := &v1.OIDCClient{Spec: v1.OIDCClientSpec{Provider: "sso", DisplayName: "Notes"}}
+	c.TypeMeta, c.ObjectMeta = fixtureMeta(v1.KindOIDCClient, name)
+	return c
+}
+
+// The answers of the OIDCClient's operations (ADR-0376), one row per case of each.
+func TestOIDCClientAnswersMatrix(t *testing.T) {
+	t.Parallel()
+	e := newAnswerEnv(t)
+	// Each rule of the kind's own is in the schema too, so the broken body breaks the envelope's, as Invocation's does.
+	k := kindFixture{kind: "OIDCClient", kinds: "OIDCClients", path: "oidcclients", name: "notes",
+		json: jsonOf(t, oidcClientFixture("notes")), detail: `resourceGroup is required for kind "OIDCClient"`}
+	k.broken = strings.Replace(k.json, `,"resourceGroup":"rg1"`, "", 1)
+	postFixture(t, e, k)
+	runMatrix(t, k.sharedRows(e))
+}
