@@ -14,12 +14,13 @@ import (
 
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/edge/oidc"
+	"github.com/pyvvo/funcd/internal/edge/router"
 	"github.com/pyvvo/funcd/internal/testkit/oidcprovider"
 	"github.com/pyvvo/funcd/pkg/funcd"
 )
 
-// The ADR-0335 scenarios that need the whole platform: the Route, Function and Namespace reconcilers, the aggregator and
-// the data plane, over the namespace-host harness. A reached open page reads "<ns>/<name>".
+// The ADR-0335 and ADR-0376 scenarios that need the whole platform: the Route, Function and Namespace reconcilers, the
+// aggregator and the data plane, over the namespace-host harness. A reached open page reads "<ns>/<name>".
 
 func oidcRoute(ns v1.NamespaceName, name, host, path string, provider v1.ObjectName) *v1.Route {
 	r := &v1.Route{TypeMeta: v1.TypeMeta{APIVersion: v1.KindRoute.GVK().APIVersion(), Kind: v1.KindRoute}}
@@ -117,4 +118,86 @@ func TestOIDCSignInThroughThePlatform(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "http://app.example.com:"+base.Port()+"/.auth/callback", to.Query().Get("redirect_uri"))
 	require.Equal(t, "app", to.Query().Get("client_id"))
+}
+
+// signInObjects are the OIDCProvider sso of ns at idp, with a client made by hand that no Secret holds, and the
+// OIDCClients that clients name, each a client of the provider it maps to.
+func signInObjects(ns v1.NamespaceName, idp *oidcprovider.Provider, clients map[v1.ObjectName]v1.ObjectName) []v1.Object {
+	sso := &v1.OIDCProvider{TypeMeta: v1.TypeMeta{APIVersion: v1.KindOIDCProvider.GVK().APIVersion(), Kind: v1.KindOIDCProvider}}
+	sso.Name, sso.Namespace, sso.ResourceGroup = "sso", ns, "rg1"
+	sso.Spec = v1.OIDCProviderSpec{Issuer: idp.Issuer(), Client: v1.OIDCProviderClient{CredentialsSecret: "sso-client"}}
+	out := []v1.Object{sso}
+	for name, provider := range clients {
+		c := &v1.OIDCClient{TypeMeta: v1.TypeMeta{APIVersion: v1.KindOIDCClient.GVK().APIVersion(), Kind: v1.KindOIDCClient}}
+		c.Name, c.Namespace, c.ResourceGroup = name, ns, "rg1"
+		c.Spec.Provider = provider
+		out = append(out, c)
+	}
+	return out
+}
+
+func clientRoute(ns v1.NamespaceName, name, host, path string, client v1.ObjectName) *v1.Route {
+	r := oidcRoute(ns, name, host, path, "sso")
+	r.Spec.Auth.Client = client
+	return r
+}
+
+// scenario: oidc-client-conflict
+func TestScenarioOidcClientConflict(t *testing.T) {
+	t.Parallel()
+	idp := oidcprovider.New(t, oidcprovider.Options{})
+	objs := append(signInObjects("staging", idp, map[v1.ObjectName]v1.ObjectName{"notes": "sso", "other": "sso"}),
+		nsObject("staging", nil), fnObject("staging", "notes"), fnObject("staging", "zz"),
+		clientRoute("staging", "notes", "notes.example.com", "/", "notes"), clientRoute("staging", "zz", "notes.example.com", "/b", "other"))
+	h := startNSHost(t, objs, funcd.WithOIDCBackChannel(idp.Transport()))
+
+	zz := h.waitRoute("staging", "zz", router.ReasonClientConflict)
+	c, _ := zz.Status.Conditions.Get("Ready")
+	require.Equal(t, v1.ConditionFalse, c.Status)
+	h.waitRoute("staging", "notes", "Programmed")
+	code, body := h.get(http.MethodGet, "notes.example.com", "/b/x", "")
+	require.Equal(t, http.StatusServiceUnavailable, code, "zz keeps /b and answers 503: %s", body)
+	require.Contains(t, body, router.ReasonClientConflict)
+}
+
+// scenario: oidc-client-missing
+func TestScenarioOidcClientMissing(t *testing.T) {
+	t.Parallel()
+	idp := oidcprovider.New(t, oidcprovider.Options{})
+	fleet := fnObject("staging", "fleet")
+	fleet.Spec.Ingress = &v1.Ingress{Auth: &v1.RouteAuth{Mode: v1.AuthOIDC, Provider: "sso", Client: "absent"}}
+	crew := nsObject("crew", func(n *v1.Namespace) {
+		n.Spec.EdgeDefaults = &v1.EdgeDefaults{Auth: &v1.EdgeAuth{Mode: v1.AuthOIDC, Provider: "sso", Client: "absent"}}
+	})
+	objs := append(signInObjects("staging", idp, map[v1.ObjectName]v1.ObjectName{"wiki": "public"}),
+		signInObjects("crew", idp, nil)...)
+	objs = append(objs, nsObject("staging", nil), crew, fnObject("staging", "ghost"), fnObject("staging", "wiki"), fleet,
+		clientRoute("staging", "ghost", "ghost.example.com", "/", "ghost"), clientRoute("staging", "wiki", "wiki.example.com", "/", "wiki"))
+	h := startNSHost(t, objs, funcd.WithOIDCBackChannel(idp.Transport()))
+	ctx := context.Background()
+
+	h.waitRoute("staging", "ghost", router.ReasonClientNotFound)
+	code, body := h.get(http.MethodGet, "ghost.example.com", "/x", "")
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Contains(t, body, router.ReasonClientNotFound)
+	h.waitRoute("staging", "wiki", router.ReasonClientMismatch)
+	code, _ = h.get(http.MethodGet, "wiki.example.com", "/x", "")
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	waitCondition(t, "Function fleet", func() (v1.Conditions, error) {
+		obj, err := h.st.Get(ctx, v1.KindFunction.GVK(), "staging", "fleet")
+		if err != nil {
+			return nil, err
+		}
+		return obj.(*v1.Function).Status.Conditions, nil
+	}, "IngressReady", router.ReasonClientNotFound)
+	waitCondition(t, "Namespace crew", func() (v1.Conditions, error) {
+		obj, err := h.st.Get(ctx, v1.KindNamespace.GVK(), "", "crew")
+		if err != nil {
+			return nil, err
+		}
+		return obj.(*v1.Namespace).Status.Conditions, nil
+	}, oidc.CondEdgeDefaultsReady, router.ReasonClientNotFound)
+
+	seed(t, h.st, signInObjects("staging", idp, map[v1.ObjectName]v1.ObjectName{"ghost": "sso"})[1])
+	h.waitRoute("staging", "ghost", "Programmed")
 }

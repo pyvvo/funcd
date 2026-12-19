@@ -1,0 +1,10 @@
+{
+  "title": "OIDCClient",
+  "pages": [
+    "list",
+    "create",
+    "get",
+    "replace",
+    "delete"
+  ]
+}

@@ -218,8 +218,8 @@ func (h *harness) pass(name v1.ObjectName) *v1.OIDCProvider {
 	return h.provider(name)
 }
 
-func condition(p *v1.OIDCProvider, t v1.ConditionType) v1.Condition {
-	c, _ := p.Status.Conditions.Get(t)
+func condition(o v1.StatusObject, t v1.ConditionType) v1.Condition {
+	c, _ := o.GetStatus().Conditions.Get(t)
 	return c
 }
 

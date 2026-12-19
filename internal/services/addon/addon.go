@@ -41,9 +41,6 @@ const (
 	reasonEngineNotReady       = "EngineNotReady"
 	reasonEngineConvergeFailed = "EngineConvergeFailed" // as a Lake and a SQL database name a failed converge
 	reasonProgrammed           = "Programmed"
-	// reasonProviderNotFound is IngressReady's while the object's oidc stance names no OIDCProvider (ADR-0335
-	// Decision 10).
-	reasonProviderNotFound = "ProviderNotFound"
 )
 
 // expectStatus is the answer of an engine's readiness path that makes it Ready (ADR-0332 Decision 1).
@@ -228,6 +225,16 @@ func (r *Reconciler) MapOIDCProvider(ctx context.Context, obj v1.Object) []contr
 	return r.objects(ctx, m.Namespace, func(o *v1.AddonObject) bool {
 		p, _, ok := o.Spec.Ingress.Stance().OIDC()
 		return ok && p == m.Name
+	})
+}
+
+// MapOIDCClient maps an OIDCClient's change to the objects of its namespace whose own ingress.auth names it, so a new
+// client ends a ClientNotFound, and a client of another provider makes a ClientMismatch (ADR-0376 Decision 3).
+func (r *Reconciler) MapOIDCClient(ctx context.Context, obj v1.Object) []controller.Request {
+	m := obj.GetObjectMeta()
+	return r.objects(ctx, m.Namespace, func(o *v1.AddonObject) bool {
+		_, _, ok := o.Spec.Ingress.Stance().OIDC()
+		return ok && o.Spec.Ingress.Auth.Client == m.Name
 	})
 }
 

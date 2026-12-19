@@ -46,6 +46,9 @@ type AppSpec struct {
 	Buckets  []BucketEntry    `json:"buckets,omitempty" doc:"The Buckets that the App declares or refers to; no two entries name the same one. A Bucket that an earlier App of this name kept is not this App's: refer to it with a ref entry, since declaring it by name stops the rollout with ChildNotOwned."`
 	// SQL declares the App's SQL databases (ADR-0236), stores like kv and buckets.
 	SQL []SQLDatabaseEntry `json:"sql,omitempty" doc:"The SQLDatabases that the App declares or refers to; no two entries name the same one. A database that an earlier App of this name kept is not this App's: refer to it with a ref entry, since declaring it by name stops the rollout with ChildNotOwned."`
+	// OIDCClients declares the App's sign-in clients (ADR-0376 Decision 2), written before the parts whose stance names
+	// them.
+	OIDCClients []AppOIDCClient `json:"oidcClients,omitempty" doc:"The OIDCClients that the App declares or refers to; no two entries name the same one."`
 	// Addons declares objects of add-ons' kinds that the App owns (ADR-0337 Decision 3).
 	Addons       []AppAddon       `json:"addons,omitempty" doc:"The objects of add-ons' kinds that the App declares or refers to; no two entries name the same one, whatever their kinds, since one name is one add-on object per namespace. An entry's kind is an Addon's, its config fits that Addon's schema, and each Secret it binds is one that the App's secrets declare. Its deletion is the object's own: what becomes of its engine's storage once it is deleted."`
 	Functions    []AppFunction    `json:"functions,omitempty" doc:"The Functions that the App declares or refers to; no two entries name the same one. An entry leaves kv, buckets, sql, lakes, configMaps and secrets empty, and each store, Lake, ConfigMap and Secret it binds is one that the App's lists of those names declare. A workflows step that sets function.image is written as a Function named <workflow>-<step>, a name no entry may declare."`
@@ -162,6 +165,14 @@ type AppAddon struct {
 	Name            ObjectName `json:"name,omitempty"`
 	Ref             ObjectName `json:"ref,omitempty"`
 	AddonObjectSpec `json:",inline"`
+}
+
+// AppOIDCClient is an oidcClients entry: an OIDCClient the App declares by name, or only the ref of an existing one
+// (ADR-0376 Decision 2).
+type AppOIDCClient struct {
+	Name           ObjectName `json:"name,omitempty"`
+	Ref            ObjectName `json:"ref,omitempty"`
+	OIDCClientSpec `json:",inline"`
 }
 
 // AppFunction is a functions entry: a Function the App declares by name, or only the ref of an existing one.
@@ -302,6 +313,11 @@ func (AppAddon) Schema(r huma.Registry) *huma.Schema {
 	return s
 }
 
+// Schema is OIDCClientSpec's schema plus name and ref (see entrySchema).
+func (AppOIDCClient) Schema(r huma.Registry) *huma.Schema {
+	return entrySchema(r, reflect.TypeFor[OIDCClientSpec](), false)
+}
+
 // Schema is FunctionSpec's schema plus name and ref (see entrySchema).
 func (AppFunction) Schema(r huma.Registry) *huma.Schema {
 	return entrySchema(r, reflect.TypeFor[FunctionSpec](), false)
@@ -378,6 +394,11 @@ func (e AppAddon) MarshalJSON() ([]byte, error) {
 }
 
 // MarshalJSON writes a ref entry as its ref alone (see marshalEntry).
+func (e AppOIDCClient) MarshalJSON() ([]byte, error) {
+	return marshalEntry(entryHead{Name: e.Name, Ref: e.Ref}, e.OIDCClientSpec)
+}
+
+// MarshalJSON writes a ref entry as its ref alone (see marshalEntry).
 func (e AppFunction) MarshalJSON() ([]byte, error) {
 	return marshalEntry(entryHead{Name: e.Name, Ref: e.Ref}, e.FunctionSpec)
 }
@@ -427,7 +448,7 @@ type AppStatus struct {
 	LatestRevision  ObjectName `json:"latestRevision,omitempty" doc:"The newest AppRevision, created for the latest spec. It differs from currentRevision while a rollout waits or runs, and after one fails."`
 	// Version is the spec.version of the current revision.
 	Version      string       `json:"version,omitempty" doc:"The spec.version of the current revision."`
-	Children     []AppChild   `json:"children,omitempty" doc:"One line per entry of configMaps, kv, buckets, sql, addons, functions, jobs, workflows, eventSources, sensors, routes, sites, lakes and backupSchedules, ref entries included, in that order, which is the order funcd writes them; an addons line names the add-on's kind. Then one Pruning line per dropped object not deleted yet."`
+	Children     []AppChild   `json:"children,omitempty" doc:"One line per entry of configMaps, kv, buckets, sql, oidcClients, addons, functions, jobs, workflows, eventSources, sensors, routes, sites, lakes and backupSchedules, ref entries included, in that order, which is the order funcd writes them; an addons line names the add-on's kind. Then one Pruning line per dropped object not deleted yet."`
 	LastSelfHeal *AppSelfHeal `json:"lastSelfHeal,omitempty" doc:"The last part that funcd wrote back after another writer changed or deleted it, and when."`
 	// LagEndedAt is a start term of the rollout deadline (ADR-0357 Decision 3).
 	LagEndedAt *Timestamp `json:"lagEndedAt,omitempty" doc:"When a part last stopped being Lagging while the latest revision was rolling out. The rollout's deadline counts from it too, so a part written once its wait ends has a full app.upgradeTimeout to turn Ready."`
@@ -809,6 +830,10 @@ func (a *App) entries() []appEntry {
 		out = append(out, newEntry("sql", i, entryHead{e.Name, e.Ref, e.Deletion}, e.SQLDatabaseSpec,
 			&SQLDatabase{TypeMeta: typeMetaFor(KindSQLDatabase), ObjectMeta: meta(e.Name), Spec: e.SQLDatabaseSpec}))
 	}
+	for i, e := range s.OIDCClients {
+		out = append(out, newEntry("oidcClients", i, entryHead{Name: e.Name, Ref: e.Ref}, e.OIDCClientSpec,
+			&OIDCClient{TypeMeta: typeMetaFor(KindOIDCClient), ObjectMeta: meta(e.Name), Spec: e.OIDCClientSpec}))
+	}
 	for i, e := range s.Addons {
 		out = append(out, newEntry("addons", i, entryHead{Name: e.Name, Ref: e.Ref}, e.AddonObjectSpec,
 			&AddonObject{TypeMeta: typeMetaFor(KindAddonObject), ObjectMeta: meta(e.Name), Spec: e.AddonObjectSpec}))
@@ -989,7 +1014,7 @@ type entryHead struct {
 // partSpec is the spec of a kind that has a section.
 type partSpec interface {
 	ConfigMapSpec | KVStoreSpec | BucketSpec | FunctionSpec | JobSpec | WorkflowSpec | EventSourceSpec | SensorSpec |
-		RouteSpec | SiteSpec | LakeSpec | BackupScheduleSpec | SQLDatabaseSpec | AddonObjectSpec
+		RouteSpec | SiteSpec | LakeSpec | BackupScheduleSpec | SQLDatabaseSpec | AddonObjectSpec | OIDCClientSpec
 }
 
 // marshalEntry writes an entry's head, then its spec's fields only when the spec is set: a ref entry goes out as

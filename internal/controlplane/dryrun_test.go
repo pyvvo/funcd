@@ -150,6 +150,8 @@ func sample(k v1.Kind, name v1.ObjectName) v1.Object {
 	case *v1.OIDCProvider:
 		x.Spec = v1.OIDCProviderSpec{Issuer: "https://login.example.com", SessionSecret: "s",
 			Client: v1.OIDCProviderClient{CredentialsSecret: "c"}}
+	case *v1.OIDCClient:
+		x.Spec.Provider = "sso"
 	case *v1.BackupSchedule:
 		x.Spec = v1.BackupScheduleSpec{Schedule: "@daily", Scope: v1.BackupScope{App: "a"},
 			Target:     v1.BackupTarget{URL: "s3://b", CredentialsSecret: "c"},

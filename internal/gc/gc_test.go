@@ -98,6 +98,8 @@ func object(t testing.TB, kind v1.Kind, name v1.ObjectName) v1.Object {
 		o.Spec.Location = v1.LakeLocation{Bucket: "lake", Prefix: "lake"}
 	case *v1.AppRevision:
 		o.Spec.App, o.Spec.Number = v1.ObjectRef{Kind: v1.KindApp, Namespace: ns, Name: "app"}, 1
+	case *v1.OIDCClient:
+		o.Spec.Provider = "sso"
 	case *v1.AddonObject:
 		o.Spec.Kind = "IdentityProvider"
 	case *v1.BackupSchedule:
@@ -410,8 +412,8 @@ func appPairs() []gc.Pair {
 	var out []gc.Pair
 	for _, k := range []v1.Kind{
 		v1.KindFunction, v1.KindJob, v1.KindWorkflow, v1.KindEventSource, v1.KindSensor, v1.KindRoute, v1.KindSite,
-		v1.KindLake, v1.KindBackupSchedule, v1.KindKVStore, v1.KindSQLDatabase, v1.KindAddonObject, v1.KindBucket,
-		v1.KindConfigMap,
+		v1.KindLake, v1.KindBackupSchedule, v1.KindOIDCClient, v1.KindKVStore, v1.KindSQLDatabase, v1.KindAddonObject,
+		v1.KindBucket, v1.KindConfigMap,
 	} {
 		out = append(out, gc.Pair{Owner: v1.KindApp, Child: k})
 	}
@@ -420,12 +422,12 @@ func appPairs() []gc.Pair {
 
 // rootEntryPairs is the pairs ownedstore.Refs stamps under deletion: delete for what a Function, Job, Site or Workflow
 // declares at its root (ADR-0248 Decision 8, ADR-0347 Decision 1), a standalone Lake (ADR-0251 Decision 6), the rest of
-// a Workflow's (ADR-0250 Decision 6), an OIDCProvider's client Secret (ADR-0336 Decision 2), and the Functions of an
-// add-on object's kinds' images (ADR-0358 Decision 2).
+// a Workflow's (ADR-0250 Decision 6), an OIDCProvider's and an OIDCClient's client Secret (ADR-0336 Decision 2, ADR-0376
+// Decision 5), and the Functions of an add-on object's kinds' images (ADR-0358 Decision 2).
 func rootEntryPairs() []gc.Pair {
 	return []gc.Pair{
 		{Owner: v1.KindAddonObject, Child: v1.KindFunction},
-		{Owner: v1.KindOIDCProvider, Child: v1.KindSecret},
+		{Owner: v1.KindOIDCProvider, Child: v1.KindSecret}, {Owner: v1.KindOIDCClient, Child: v1.KindSecret},
 		{Owner: v1.KindFunction, Child: v1.KindLake}, {Owner: v1.KindFunction, Child: v1.KindKVStore},
 		{Owner: v1.KindFunction, Child: v1.KindSQLDatabase}, {Owner: v1.KindFunction, Child: v1.KindBucket},
 		{Owner: v1.KindFunction, Child: v1.KindConfigMap}, {Owner: v1.KindSite, Child: v1.KindBucket},

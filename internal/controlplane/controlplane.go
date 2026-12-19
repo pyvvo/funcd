@@ -188,6 +188,13 @@ type Handlers interface {
 	ReplaceOIDCProvider(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName, p v1.OIDCProvider) (v1.OIDCProvider, error)
 	DeleteOIDCProvider(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName, rv string) error
 
+	// OIDCClient (namespaced) — ADR-0376
+	GetOIDCClient(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName) (v1.OIDCClient, error)
+	CreateOIDCClient(ctx context.Context, c v1.OIDCClient) (v1.OIDCClient, error)
+	ListOIDCClients(ctx context.Context, ns v1.NamespaceName) ([]v1.OIDCClient, error)
+	ReplaceOIDCClient(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName, c v1.OIDCClient) (v1.OIDCClient, error)
+	DeleteOIDCClient(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName, rv string) error
+
 	// Role + RolesAssignment (namespaced) — ADR-0136, FEAT-0008/F101
 	GetRole(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName) (v1.Role, error)
 	CreateRole(ctx context.Context, ro v1.Role) (v1.Role, error)

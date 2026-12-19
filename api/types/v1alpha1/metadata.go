@@ -75,6 +75,8 @@ const (
 	// KindOIDCProvider is an OpenID Connect provider the edge signs users in with (ADR-0335, F261), whose client funcd
 	// registers under client.registration (ADR-0336, F262).
 	KindOIDCProvider Kind = "OIDCProvider"
+	// KindOIDCClient is a sign-in client funcd registers at an OIDCProvider, which an App declares (ADR-0376, F281).
+	KindOIDCClient Kind = "OIDCClient"
 	// KindJob is work that runs to completion, built as a Function is; KindJobRun is one execution of a Job, which calls
 	// its handler at most once (ADR-0347, F137).
 	KindJob    Kind = "Job"
@@ -104,7 +106,7 @@ func (k Kind) Validate() error {
 		KindLake, KindPolicy, KindWorkflow, KindWorkflowRun, KindSensor,
 		KindIdentity, KindRole, KindRolesAssignment, KindSite, KindApp, KindAppRevision,
 		KindBackupSchedule, KindBackup, KindRestore, KindSQLDatabase, KindAddon, KindAddonObject, KindAddonRevision,
-		KindOIDCProvider, KindJob, KindJobRun:
+		KindOIDCProvider, KindOIDCClient, KindJob, KindJobRun:
 		return nil
 	default:
 		return fault.Invalidf("Kind.Validate", "unknown kind %q", k)
@@ -462,6 +464,10 @@ func NewObject(k Kind) (Object, bool) {
 		p := &OIDCProvider{}
 		p.TypeMeta = typeMetaFor(k)
 		return p, true
+	case KindOIDCClient:
+		c := &OIDCClient{}
+		c.TypeMeta = typeMetaFor(k)
+		return c, true
 	case KindJob:
 		j := &Job{}
 		j.TypeMeta = typeMetaFor(k)
@@ -514,6 +520,7 @@ func AllKinds() []Kind {
 		KindAddonObject,
 		KindAddonRevision,
 		KindOIDCProvider,
+		KindOIDCClient,
 		KindJob,
 		KindJobRun,
 	}

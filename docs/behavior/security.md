@@ -2,7 +2,7 @@
 
 Status words and how to read this: [the index](README.md).
 
-Kinds: Identity, Role, RolesAssignment, Policy, Grant, OIDCProvider.
+Kinds: Identity, Role, RolesAssignment, Policy, Grant, OIDCProvider, OIDCClient.
 
 ```mermaid
 stateDiagram-v2
@@ -65,12 +65,15 @@ stance signs a caller in with an OIDCProvider instead of a funcd token, and func
 | A RolesAssignment naming a missing Role or an unknown built-in | Applies with no complaint and grants nothing; nothing shows it | none | a normal apply, then the denial | **differs** | ADR-0136 wants it observable and built-in names checked; `rolesassignment.go` checks non-empty only; `TestScenarioNamespaceScopeAndMissingRole` |
 | A Grant | Stored and listed; nothing reads it: a reserved placeholder | none | a normal apply, no effect | decided | ADR-0073 Decision 1 |
 | `spec.rotate` raised on an Identity | A new secret replaces the old under the same access key id; the old one stops authenticating, with no overlap | the next pass | `status.observedRotate` follows | decided | ADR-0135 scenario `identity-credential-rotated`, `TestScenarioIdentityCredentialRotated` |
-| An OIDCProvider registers its client | With the callbacks of every host that names it, into a Secret funcd owns | `runtime.supervisionPeriod` 10 s | `ClientReady`; else `Pending`: `SecretNotOwned`, `Unused`, `RegistrationFailed` with the HTTP status only, `SecretIssueFailed` | decided | ADR-0336 Decisions 2 and 7, `TestScenarioOidcRegister`, `TestScenarioOidcRegistrationFailed` |
+| An OIDCProvider registers its client | With the callbacks of every host that names it and no client, into a Secret funcd owns | `runtime.supervisionPeriod` 10 s | `ClientReady`; else `Pending`: `SecretNotOwned`, `Unused`, `RegistrationFailed` with the HTTP status only, `SecretIssueFailed` | decided | ADR-0336 Decisions 2 and 7, ADR-0376 Decision 5, `TestScenarioOidcRegister` |
+| An OIDCClient | Kept by the provider's code, with its hosts' callbacks, its `displayName` and the provider's `tokenSecret`; a provider `Pending` for its own client holds it back in nothing | `runtime.supervisionPeriod` 10 s | `Pending`: `ProviderNotFound`, `ProviderNotReady`, then ADR-0336's reasons | decided | ADR-0376 Decision 5, `TestScenarioOidcAppClient`, `TestScenarioOidcOnlyAppClients` |
 | Its upkeep fails | A usable client stays `Ready`, and sign-ins go on; a refused rotation is sent again, no faster | `runtime.supervisionPeriod` 10 s | `ClientSynced=False`: `RegistrationFailed`, `SecretIssueFailed`, `RotationRefused`, `Unused` | decided | ADR-0336 Decisions 3 and 7, `TestScenarioOidcUpkeepFailsSignInsGoOn`, `TestScenarioOidcRotationRefused` |
 | `rotate` raised on an OIDCProvider | The Secret holds a new secret and the provider refuses the old; a sign-in that read the old one retries once with the new | the next pass | `status.observedRotate` follows | decided | ADR-0336 Decisions 3 and 4, `TestScenarioOidcRotate` |
 | The provider lost the client, or answered a lost PUT | The next pass registers a new client, or sends the PUT again for a read whose secret is not the stored one | `runtime.supervisionPeriod` 10 s | sign-ins work again | decided | ADR-0336 Decision 3, `TestScenarioOidcClientGone`, `TestScenarioOidcAnswerLost` |
+| A client's name at the provider | A pass sends the PUT when the read's `client_name` differs; a read that leaves it out sends none | the next pass | the new name | decided | ADR-0376 Decision 5, `TestOidcClientNameFollowsTheRead` |
 | A Restore of the add-on object | No call while the namespace is held; after the release the restored secret is rotated away | `runtime.supervisionPeriod` 10 s after the release | new sign-ins fail until then | decided | ADR-0336 Decision 3 and Consequences, `TestScenarioOidcAfterRestore` |
 | Deleting an OIDCProvider | Its client Secret is collected; the client stays at the provider until its idle purge, and outside rauthy nothing removes it | rauthy's purge, 90 days by default | none | accepted | ADR-0336 Scope and Consequences, `TestPairsCoverEveryControllerRef` |
+| An App's OIDCClient deleted | Its Secret goes too; the client stays at the provider until its idle purge | rauthy's purge, 90 days by default | none | accepted | ADR-0376 Consequences, `TestScenarioOidcAppClientDeleted` |
 | An http callback through rauthy | rauthy takes http callbacks on loopback hosts only, so with http callbacks only `localhost` and `127.0.0.1` sign in | none | rauthy refuses the redirect URI | accepted | ADR-0336 Consequences, `TestScenarioOidcDev` |
 
 <!-- generated values, do not edit: just behavior-values -->

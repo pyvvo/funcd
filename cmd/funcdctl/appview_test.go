@@ -473,3 +473,32 @@ func TestAppViewDeleteFoldAndEscapes(t *testing.T) {
 	require.Contains(t, past.String(), `ChildNotReady\x1b[1m`)
 	require.NotContains(t, past.String(), "\x1b[1m")
 }
+
+// scenario: oidc-client-live-view — an App's OIDCClient part has its row: waiting with its reason, which the Route that
+// names it waits on, until the client is stored, then ready (ADR-0376 Decision 7).
+func TestScenarioOidcClientLiveView(t *testing.T) {
+	t.Parallel()
+	clk := newViewClock()
+	var out bytes.Buffer
+	v := newAppView(&out, true, clk.now)
+	a := &v1.App{ObjectMeta: v1.ObjectMeta{Namespace: "staging", Name: "notes"}, Spec: v1.AppSpec{
+		OIDCClients: []v1.AppOIDCClient{{Name: "notes", OIDCClientSpec: v1.OIDCClientSpec{Provider: "sso", DisplayName: "Notes"}}},
+		Routes: []v1.AppRoute{{Name: "notes", RouteSpec: v1.RouteSpec{Host: "notes.example.com",
+			Auth:  &v1.RouteAuth{Mode: v1.AuthOIDC, Provider: "sso", Client: "notes"},
+			Rules: []v1.RouteRule{{Path: "/", Backend: v1.RouteBackend{Function: "app"}}}}}},
+	}}
+	a.Status.Children = []v1.AppChild{
+		child(v1.KindOIDCClient, "notes", v1.AppChildPending, "Unused"),
+		child(v1.KindRoute, "notes", v1.AppChildPending, "Progressing"),
+	}
+	rev := shopRevision(a, clk.t)
+	require.NoError(t, v.deploy(a, rev, nil, nil, appParts(a), nil))
+	first := out.String()
+	requireLines(t, first, "◐ OIDCClient/notes", "Pending Unused")
+	requireLines(t, first, "◐ Route/notes", "Pending Progressing", "OIDCClient/notes")
+
+	clk.add(3 * time.Second)
+	a.Status.Children[0] = child(v1.KindOIDCClient, "notes", v1.AppChildReady, "")
+	require.NoError(t, v.deploy(a, rev, nil, nil, appParts(a), nil))
+	requireLines(t, out.String()[len(first):], "✓ OIDCClient/notes", "Ready", "3s")
+}

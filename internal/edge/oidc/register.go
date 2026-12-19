@@ -25,9 +25,10 @@ type clientMetadata struct {
 	ClientName              string   `json:"client_name"`
 }
 
-func metadata(p *v1.OIDCProvider, callbacks []string, method string) clientMetadata {
+// metadata is the client named name with callbacks as its redirect URIs and method as its token endpoint's.
+func metadata(name string, callbacks []string, method string) clientMetadata {
 	return clientMetadata{RedirectURIs: callbacks, GrantTypes: []string{"authorization_code"}, TokenEndpointAuthMethod: method,
-		ClientName: fmt.Sprintf("funcd %s %s", p.Namespace, p.Name)}
+		ClientName: name}
 }
 
 // clientInfo is a registration's answer, to a POST, a GET or a PUT (RFC 7591 §3.2.1, RFC 7592 §3).
@@ -37,6 +38,7 @@ type clientInfo struct {
 	RegistrationToken string   `json:"registration_access_token"`
 	RegistrationURI   string   `json:"registration_client_uri"`
 	RedirectURIs      []string `json:"redirect_uris"`
+	ClientName        string   `json:"client_name"`
 }
 
 // stored is the client the Secret holds.

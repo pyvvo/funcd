@@ -8,11 +8,13 @@ package router
 
 import (
 	"context"
+	"fmt"
 	"net"
 	"sort"
 	"strings"
 	"sync"
 
+	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/platform/pathx"
 )
@@ -46,15 +48,18 @@ type Entry struct {
 	Enabled *bool
 	// OIDC is the provider of an Auth oidc stance (ADR-0335); nil for another stance.
 	OIDC *OIDCAuth
-	// Refused, ProviderNotFound or ProviderConflict, keeps the entry's claims and makes each of its rows answer 503
-	// (ADR-0335 Decision 10); "" serves. The aggregator sets ProviderConflict itself.
+	// Refused, ProviderNotFound, ClientNotFound, ClientMismatch, ProviderConflict or ClientConflict, keeps the entry's
+	// claims and makes each of its rows answer 503 (ADR-0335 Decision 10, ADR-0376 Decision 3); "" serves. The
+	// aggregator sets the two conflicts itself.
 	Refused string
 }
 
-// OIDCAuth is an oidc stance (ADR-0335 Decision 2): the OIDCProvider of the entry's namespace that signs callers in,
-// and what a call that is not signed in gets.
+// OIDCAuth is an oidc stance (ADR-0335 Decision 2): the OIDCProvider of the entry's namespace that signs callers in, the
+// OIDCClient of that provider the host signs in with, "" for the provider's own (ADR-0376 Decision 3), and what a call
+// that is not signed in gets.
 type OIDCAuth struct {
 	Provider        v1.ObjectName
+	Client          v1.ObjectName
 	Unauthenticated v1.Unauthenticated
 }
 
@@ -64,7 +69,45 @@ func OIDCOf(a *v1.RouteAuth) *OIDCAuth {
 	if !ok {
 		return nil
 	}
-	return &OIDCAuth{Provider: provider, Unauthenticated: un}
+	return &OIDCAuth{Provider: provider, Client: a.Client, Unauthenticated: un}
+}
+
+// Getter reads one stored object, as store.Store does.
+type Getter interface {
+	Get(ctx context.Context, gvk v1.GroupVersionKind, ns v1.NamespaceName, name v1.ObjectName) (v1.Object, error)
+}
+
+// StanceRefusal is why the oidc stance a, at field of an object of namespace ns, cannot sign callers in, with a message:
+// ProviderNotFound when its provider is missing (ADR-0335 Decision 10), else ClientNotFound when its client is missing
+// and ClientMismatch when the client is another provider's (ADR-0376 Decision 3). It is "" for another stance and while
+// both exist and agree; a failed read other than a NotFound is returned.
+func StanceRefusal(ctx context.Context, st Getter, ns v1.NamespaceName, a *v1.RouteAuth, field string) (reason, message string, err error) {
+	const op = "edge.router.StanceRefusal"
+	provider, _, ok := a.OIDC()
+	if !ok {
+		return "", "", nil
+	}
+	_, err = st.Get(ctx, v1.KindOIDCProvider.GVK(), ns, provider)
+	switch {
+	case fault.KindOf(err) == fault.NotFound:
+		return ReasonProviderNotFound, fmt.Sprintf("%s.provider %q names no OIDCProvider of namespace %s", field, provider, ns), nil
+	case err != nil:
+		return "", "", fault.Wrapf(err, fault.KindOf(err), op, "get OIDCProvider %s/%s", ns, provider)
+	case a.Client == "":
+		return "", "", nil
+	}
+	obj, err := st.Get(ctx, v1.KindOIDCClient.GVK(), ns, a.Client)
+	switch {
+	case fault.KindOf(err) == fault.NotFound:
+		return ReasonClientNotFound, fmt.Sprintf("%s.client %q names no OIDCClient of namespace %s", field, a.Client, ns), nil
+	case err != nil:
+		return "", "", fault.Wrapf(err, fault.KindOf(err), op, "get OIDCClient %s/%s", ns, a.Client)
+	}
+	if c, ok := obj.(*v1.OIDCClient); ok && c.Spec.Provider != provider {
+		return ReasonClientMismatch, fmt.Sprintf("%s.client %q is a client of the OIDCProvider %q, not of %q", field, a.Client,
+			c.Spec.Provider, provider), nil
+	}
+	return "", "", nil
 }
 
 // CompiledRule is one path rule ready to match.

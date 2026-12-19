@@ -17,7 +17,7 @@ type Name struct {
 // Names lists the objects u's spec names, each once, in field order (ADR-0362 Decision 4): bindings and links, the
 // ref of a root entry, a Lake's location, the Functions, Sites, Buckets and providers of routes and ingresses, a
 // Site's runtime ConfigMap, an EventSource's sources, a Sensor's EventSources, Workflows and Functions, an add-on
-// object's Functions and a backup scope's objects. An owner that a store names for one of its tables or prefixes is
+// object's Functions, an OIDCClient's provider and a backup scope's objects. An owner that a store names for one of its tables or prefixes is
 // whom the store serves, not what it waits on, so it is no Name. The first field that names an object wins.
 func Names(u v1.Object) []Name {
 	n := &namer{ns: u.GetObjectMeta().Namespace, seen: map[v1.ObjectRef]bool{}}
@@ -97,6 +97,8 @@ func Names(u v1.Object) []Name {
 			n.add(v1.KindFunction, f.Ref, fmt.Sprintf("spec.functions[%d].ref", i))
 		}
 		n.ingress("spec.ingress", o.Spec.Ingress)
+	case *v1.OIDCClient:
+		n.add(v1.KindOIDCProvider, o.Spec.Provider, "spec.provider")
 	case *v1.BackupSchedule:
 		s := o.Spec.Scope
 		n.list(v1.KindKVStore, "spec.scope.kvStores", s.KVStores)
@@ -202,6 +204,7 @@ func (n *namer) declared(secrets []v1.SecretDeclaration) {
 func (n *namer) auth(field string, a *v1.RouteAuth) {
 	if a != nil {
 		n.add(v1.KindOIDCProvider, a.Provider, field+".provider")
+		n.add(v1.KindOIDCClient, a.Client, field+".client")
 	}
 }
 

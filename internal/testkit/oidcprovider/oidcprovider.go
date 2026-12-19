@@ -61,6 +61,8 @@ type Options struct {
 	Plain bool
 	// RegistrationToken, when set, is the Bearer token a registration (POST) must carry.
 	RegistrationToken string
+	// NoRegistration leaves registration_endpoint out of the discovery document, as a provider without RFC 7591 does.
+	NoRegistration bool
 }
 
 // Claims are an ID token's claims.
@@ -304,17 +306,21 @@ func (p *Provider) counted(w http.ResponseWriter, op string) bool {
 }
 
 func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
+	registration := p.issuer + "/register"
+	if p.opts.NoRegistration {
+		registration = ""
+	}
 	writeJSON(w, http.StatusOK, struct {
 		Issuer        string   `json:"issuer"`
 		Authorization string   `json:"authorization_endpoint"`
 		Token         string   `json:"token_endpoint"`
 		JWKS          string   `json:"jwks_uri"`
-		Registration  string   `json:"registration_endpoint"`
+		Registration  string   `json:"registration_endpoint,omitempty"`
 		Algs          []string `json:"id_token_signing_alg_values_supported"`
 		AuthMethods   []string `json:"token_endpoint_auth_methods_supported"`
 		Responses     []string `json:"response_types_supported"`
 		Subjects      []string `json:"subject_types_supported"`
-	}{p.issuer, p.issuer + "/authorize", p.issuer + "/token", p.issuer + "/jwks", p.issuer + "/register",
+	}{p.issuer, p.issuer + "/authorize", p.issuer + "/token", p.issuer + "/jwks", registration,
 		[]string{string(RS256), string(EdDSA)}, []string{"client_secret_post", "client_secret_basic"}, []string{"code"},
 		[]string{"public"}})
 }

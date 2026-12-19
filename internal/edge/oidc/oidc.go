@@ -1,5 +1,6 @@
 // Package oidc is the edge's sign-in with an OpenID Connect provider (ADR-0335, FEAT-0018 F261) and the one reconciler
-// of the OIDCProvider kind, which also registers and keeps the edge's client at the provider (ADR-0336, F262).
+// of the OIDCProvider kind, which also registers and keeps the edge's client at the provider (ADR-0336, F262), and of
+// the OIDCClient kind, a client an App declares, which a host's stance names (ADR-0376, F281).
 //
 // The Gate answers a call on an oidc stance: a session cookie or, with spec.audiences, a Bearer token of the provider
 // signs it in with the four principal headers set; a call that is not signed in is redirected to the provider, refused
@@ -94,7 +95,7 @@ type Gate struct {
 
 	mu     sync.Mutex
 	views  map[providerKey]*view
-	logged map[providerKey]string
+	logged map[signer]string
 }
 
 type providerKey struct {
@@ -102,7 +103,14 @@ type providerKey struct {
 	name v1.ObjectName
 }
 
-// view is the gate's reading of one provider, kept while stamp holds.
+// signer is what a host signs in with: a provider and its OIDCClient, "" for the provider's own (ADR-0376 Decision 4).
+type signer struct {
+	providerKey
+	client v1.ObjectName
+}
+
+// view is the gate's reading of one provider, kept while stamp holds, with the credentials of the client a host signs
+// in with: oidcClient's, else the provider's own.
 type view struct {
 	providerKey
 	stamp      stamp
@@ -113,9 +121,12 @@ type view struct {
 	client     *http.Client
 	keys       *keySet
 	sessionKey []byte
+	oidcClient v1.ObjectName
 	clientID   string
 	secret     string
 }
+
+func (v *view) signer() signer { return signer{v.providerKey, v.oidcClient} }
 
 // stamp is what the cached discovery depends on: the provider, its Secrets and its engine's address.
 type stamp struct {
@@ -129,7 +140,7 @@ type stamp struct {
 // New builds the Gate.
 func New(d Deps) *Gate {
 	g := &Gate{store: d.Store, callback: d.CallbackURL, https: d.HTTPS, addons: d.Addons, back: newBackChannel(d.BackChannel),
-		log: d.Logger, clock: clock.System(), views: map[providerKey]*view{}, logged: map[providerKey]string{}}
+		log: d.Logger, clock: clock.System(), views: map[providerKey]*view{}, logged: map[signer]string{}}
 	if g.addons == nil {
 		g.addons = noAddons{}
 	}
@@ -148,9 +159,9 @@ const op = "edge.oidc"
 // Serve returns true when the call goes on, signed in or allowed, and false when it answered the call itself.
 func (g *Gate) Serve(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName, a router.OIDCAuth) bool {
 	ctx := r.Context()
-	v, err := g.load(ctx, ns, a.Provider)
+	v, err := g.load(ctx, ns, a.Provider, a.Client)
 	if err != nil {
-		g.unavailable(ctx, w, providerKey{ns, a.Provider}, err)
+		g.unavailable(ctx, w, signer{providerKey{ns, a.Provider}, a.Client}, err)
 		return false
 	}
 	if claims, idToken, ok := g.session(r, v); ok {
@@ -210,9 +221,10 @@ func WithCallerNamespace(ctx context.Context, ns v1.NamespaceName) context.Conte
 // errProviderMissing is a stance whose provider is not in its namespace.
 var errProviderMissing = errors.New("the OIDCProvider does not exist")
 
-// load is the provider's view: the Secrets and the client read now, the discovery and keys from the cache while the
-// stamp holds (ADR-0335 Decisions 7 and 10). An error means the provider has no usable client or cannot be reached.
-func (g *Gate) load(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName) (*view, error) {
+// load is the view of the provider and of client, its OIDCClient a host signs in with, "" for its own: the Secrets and
+// the client read now, the discovery and keys from the cache while the stamp holds (ADR-0335 Decisions 7 and 10,
+// ADR-0376 Decision 4). An error means the host has no usable client or the provider cannot be reached.
+func (g *Gate) load(ctx context.Context, ns v1.NamespaceName, name, client v1.ObjectName) (*view, error) {
 	s, err := read(ctx, g.store, g.addons, ns, name)
 	if fault.KindOf(err) == fault.NotFound {
 		return nil, errProviderMissing
@@ -220,13 +232,13 @@ func (g *Gate) load(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName
 	if err != nil {
 		return nil, err
 	}
-	key, cerr := s.check()
+	key, cerr := s.check(client)
 	if cerr != nil {
 		return nil, cerr
 	}
-	id, secret := s.credentials()
-	if id == "" || secret == "" || !clientUsable(s.provider) {
-		return nil, errors.New("the provider has no usable client")
+	id, secret, err := g.credentials(ctx, s, client)
+	if err != nil {
+		return nil, err
 	}
 	address, cerr := s.address()
 	if cerr != nil {
@@ -241,7 +253,7 @@ func (g *Gate) load(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName
 	cached := g.views[k]
 	g.mu.Unlock()
 	v := &view{providerKey: k, stamp: st, issuer: s.provider.Spec.Issuer, audiences: s.provider.Spec.Audiences,
-		address: address, client: g.back.client(address), sessionKey: key, clientID: id, secret: secret}
+		address: address, client: g.back.client(address), sessionKey: key, oidcClient: client, clientID: id, secret: secret}
 	if cached != nil && cached.stamp == st {
 		v.disc, v.keys = cached.disc, cached.keys
 	} else {
@@ -265,33 +277,59 @@ func (g *Gate) load(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName
 	}
 	g.mu.Lock()
 	g.views[k] = v
-	delete(g.logged, k)
+	delete(g.logged, v.signer())
 	g.mu.Unlock()
 	return v, nil
 }
 
-// clientReasons are the Ready reasons of a provider with no usable client (ADR-0336 Decision 7).
+// credentials are the client ID and secret a host signs in with: the provider's own client's, or, when its stance names
+// one, the OIDCClient's, never the provider's own then (ADR-0376 Decision 4). An error means the host has no usable
+// client.
+func (g *Gate) credentials(ctx context.Context, s *source, client v1.ObjectName) (string, string, error) {
+	if client == "" {
+		id, secret := s.credentials()
+		if id == "" || secret == "" || !clientUsable(s.provider) {
+			return "", "", errors.New("the provider has no usable client")
+		}
+		return id, secret, nil
+	}
+	c, err := readClient(ctx, g.store, s.provider, client)
+	if err != nil {
+		return "", "", err
+	}
+	id, secret := c.credentials()
+	if id == "" || secret == "" || !registeredUsable(c.client.Status.Conditions) {
+		return "", "", fmt.Errorf("the OIDCClient %q has no usable client", client)
+	}
+	return id, secret, nil
+}
+
+// clientReasons are the Ready reasons of a registered client that is not usable (ADR-0336 Decision 7).
 func clientReasons() []string {
 	return []string{ReasonSecretNotOwned, ReasonUnused, ReasonRegistrationFailed, ReasonSecretIssueFailed}
 }
 
-// clientUsable reports whether a registration's last pass left a usable client: Ready is not False for want of one.
+// clientUsable reports whether a provider's own client is usable: one made by hand is, and a registered one by
+// registeredUsable.
 func clientUsable(p *v1.OIDCProvider) bool {
-	if p.Spec.Client.Registration == nil {
-		return true
-	}
-	c, ok := p.Status.Conditions.Get(condReady)
+	return p.Spec.Client.Registration == nil || registeredUsable(p.Status.Conditions)
+}
+
+// registeredUsable reports whether a registered client's last pass left it usable: its owner's Ready, conds', is not
+// False for want of one.
+func registeredUsable(conds v1.Conditions) bool {
+	c, ok := conds.Get(condReady)
 	return !ok || c.Status != v1.ConditionFalse || !slices.Contains(clientReasons(), c.Reason)
 }
 
-// unavailable answers 503, logging each provider's cause once until it is usable again: the detail names no cause.
-func (g *Gate) unavailable(ctx context.Context, w http.ResponseWriter, k providerKey, cause error) {
+// unavailable answers 503, logging each signer's cause once until it is usable again: the detail names no cause.
+func (g *Gate) unavailable(ctx context.Context, w http.ResponseWriter, k signer, cause error) {
 	g.mu.Lock()
 	logged := g.logged[k] == cause.Error()
 	g.logged[k] = cause.Error()
 	g.mu.Unlock()
 	if !logged {
-		g.log.WarnContext(ctx, "edge sign-in unavailable", "namespace", k.ns, "provider", k.name, "error", cause)
+		g.log.WarnContext(ctx, "edge sign-in unavailable", "namespace", k.ns, "provider", k.name, "client", k.client, "error", cause)
 	}
 	fault.WriteProblem(w, fault.Unavailablef(op, "sign-in is unavailable"))
 }
@@ -318,7 +356,8 @@ func (g *Gate) cookie(name, value string, maxAge int) *http.Cookie {
 		SameSite: http.SameSiteLaxMode}
 }
 
-// additionalData binds a sealed cookie to its name, its provider and the provider's client (ADR-0335 Decision 5).
+// additionalData binds a sealed cookie to its name, its provider and the client ID of the host's client (ADR-0335
+// Decision 5, ADR-0376 Decision 4).
 func additionalData(name string, v *view) []byte {
 	return []byte(strings.Join([]string{name, string(v.ns), string(v.name), v.clientID}, "\x00"))
 }
@@ -576,14 +615,14 @@ func (g *Gate) redirect(w http.ResponseWriter, r *http.Request, v *view) {
 		Expires: g.clock.Now().Add(stateTTL).Unix()}
 	cfg, err := g.oauth2Config(v, g.callback(host(r)))
 	if err != nil {
-		g.unavailable(r.Context(), w, v.providerKey, err)
+		g.unavailable(r.Context(), w, v.signer(), err)
 		return
 	}
 	plain, _ := json.Marshal(st)
 	name := g.cookieName(stateCookie, v.providerKey)
 	value, err := g.seal(v, name, plain)
 	if err != nil {
-		g.unavailable(r.Context(), w, v.providerKey, err)
+		g.unavailable(r.Context(), w, v.signer(), err)
 		return
 	}
 	http.SetCookie(w, g.cookie(name, value, int(stateTTL/time.Second)))
@@ -609,7 +648,7 @@ func (g *Gate) signInCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case err != nil:
-		g.unavailable(ctx, w, v.providerKey, err)
+		g.unavailable(ctx, w, v.signer(), err)
 		return
 	case v == nil:
 		fault.WriteProblem(w, fault.Unauthorizedf(op, "the sign-in's state cookie is missing or holds another state: sign in again"))
@@ -649,7 +688,7 @@ func (g *Gate) signInCallback(w http.ResponseWriter, r *http.Request) {
 	sessionName := g.cookieName(sessionCookie, v.providerKey)
 	value, err := g.seal(v, sessionName, plain)
 	if err != nil {
-		g.unavailable(ctx, w, v.providerKey, err)
+		g.unavailable(ctx, w, v.signer(), err)
 		return
 	}
 	if n := len(sessionName) + len(value); n > maxCookieBytes {
@@ -661,15 +700,16 @@ func (g *Gate) signInCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, firstPath(st.Path), http.StatusFound)
 }
 
-// stateOf is the provider of the call's state cookie that opens and holds state, with the cookie's name and data;
-// v is nil when none does. A cookie opens only under the session key and the client of a provider the store holds,
-// so a cookie that names no provider is one that does not open; it reads the first maxStateCookies state cookies, each
-// provider once. An error is the provider of a cookie that opened, which cannot finish the sign-in.
+// stateOf is the provider and the client of the call's state cookie that opens and holds state, with the cookie's name
+// and data; v is nil when none does. A cookie opens only under the session key and the client ID of a client of a
+// provider the store holds, the provider's own or one of its OIDCClients (ADR-0376 Decision 4), so a cookie that names no
+// provider is one that does not open; it reads the first maxStateCookies state cookies, each provider once. An error is
+// the provider of a cookie that opened, which cannot finish the sign-in.
 func (g *Gate) stateOf(r *http.Request, state string) (*view, string, stateData, error) {
 	if state == "" {
 		return nil, "", stateData{}, nil
 	}
-	sealers, tried := map[providerKey]*view{}, 0
+	sealers, tried := map[providerKey][]*view{}, 0
 	for _, c := range r.Cookies() {
 		k, ok := g.parseCookie(c.Name, stateCookie)
 		if !ok {
@@ -678,41 +718,55 @@ func (g *Gate) stateOf(r *http.Request, state string) (*view, string, stateData,
 		if tried++; tried > maxStateCookies {
 			break
 		}
-		sealer, read := sealers[k]
+		candidates, read := sealers[k]
 		if !read {
-			sealer = g.sealerOf(r.Context(), k)
-			sealers[k] = sealer
+			candidates = g.sealersOf(r.Context(), k)
+			sealers[k] = candidates
 		}
-		if sealer == nil {
-			continue
+		for _, sealer := range candidates {
+			var st stateData
+			plain, ok := g.open(sealer, c.Name, c.Value)
+			if !ok || json.Unmarshal(plain, &st) != nil || st.State != state {
+				continue
+			}
+			v, err := g.load(r.Context(), k.ns, k.name, sealer.oidcClient)
+			if err != nil {
+				return &view{providerKey: k, oidcClient: sealer.oidcClient}, "", stateData{}, err
+			}
+			return v, c.Name, st, nil
 		}
-		var st stateData
-		plain, ok := g.open(sealer, c.Name, c.Value)
-		if !ok || json.Unmarshal(plain, &st) != nil || st.State != state {
-			continue
-		}
-		v, err := g.load(r.Context(), k.ns, k.name)
-		if err != nil {
-			return &view{providerKey: k}, "", stateData{}, err
-		}
-		return v, c.Name, st, nil
 	}
 	return nil, "", stateData{}, nil
 }
 
-// sealerOf is what opens the cookies of provider k: its session key and client ID as the store holds them, nil when
-// the store holds no such provider or no key that opens a cookie.
-func (g *Gate) sealerOf(ctx context.Context, k providerKey) *view {
+// sealersOf is what opens the cookies of provider k: its session key with the client ID of its own client and with
+// that of each of its OIDCClients, as the store holds them; none when the store holds no such provider or no key that
+// opens a cookie.
+func (g *Gate) sealersOf(ctx context.Context, k providerKey) []*view {
 	s, err := read(ctx, g.store, g.addons, k.ns, k.name)
 	if err != nil {
 		return nil
 	}
-	key, cerr := s.check()
-	if cerr != nil {
-		return nil
+	var out []*view
+	if key, cerr := s.check(""); cerr == nil {
+		if id, _ := s.credentials(); id != "" {
+			out = append(out, &view{providerKey: k, sessionKey: key, clientID: id})
+		}
 	}
-	id, _ := s.credentials()
-	return &view{providerKey: k, sessionKey: key, clientID: id}
+	clients, err := clientsOf(ctx, g.store, s.provider)
+	if err != nil || len(clients) == 0 {
+		return out
+	}
+	key, cerr := s.check(clients[0].client.Name)
+	if cerr != nil {
+		return out
+	}
+	for _, c := range clients {
+		if id, _ := c.credentials(); id != "" {
+			out = append(out, &view{providerKey: k, oidcClient: c.client.Name, sessionKey: key, clientID: id})
+		}
+	}
+	return out
 }
 
 // parseCookie is the provider a cookie of kind names, in the gate's own form of the name.
@@ -752,7 +806,7 @@ func (g *Gate) exchange(ctx context.Context, v *view, code, callback, verifier s
 	if !refusedClient(err) {
 		return v, raw, err
 	}
-	fresh, lerr := g.load(ctx, v.ns, v.name)
+	fresh, lerr := g.load(ctx, v.ns, v.name, v.oidcClient)
 	if lerr != nil {
 		return v, "", errors.Join(err, lerr)
 	}

@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -37,6 +38,10 @@ const (
 	ReasonRotationRefused    = "RotationRefused"
 )
 
+// ReasonProviderNotReady holds an OIDCClient back, Pending, while its provider fails one of ADR-0335 Decision 10's checks
+// other than ClientSecretMissing; the message names the check (ADR-0376 Decision 5).
+const ReasonProviderNotReady = "ProviderNotReady"
+
 // ReconcilerDeps configures the OIDCProvider reconciler (ADR-0336 Contracts). Client reaches a provider outside funcd
 // (nil: ADR-0335 Decision 7's back channel); an add-on engine is reached at its own address. BaseDomain names the
 // namespace hosts (ADR-0240), Addons the add-on objects (nil: none).
@@ -51,8 +56,8 @@ type ReconcilerDeps struct {
 	Logger            *slog.Logger
 }
 
-// Reconciler is the OIDCProvider kind's one reconciler (ADR-0336 Decision 7): ADR-0335 Decision 10's checks, then the
-// client's registration and upkeep.
+// Reconciler is the one reconciler of the OIDCProvider kind (ADR-0336 Decision 7) and of the OIDCClient kind (ADR-0376
+// Decision 5): ADR-0335 Decision 10's checks, then the client's registration and upkeep, with one code for both.
 type Reconciler struct {
 	store    store.Store
 	callback func(host string) string
@@ -65,13 +70,13 @@ type Reconciler struct {
 	clock    clock.Clock
 
 	mu      sync.Mutex
-	refused map[providerKey]time.Time // the last rotation a provider refused
+	refused map[v1.ObjectRef]time.Time // the last rotation the provider refused, by the client's owner
 }
 
 // NewReconciler builds the reconciler.
 func NewReconciler(d ReconcilerDeps) *Reconciler {
 	r := &Reconciler{store: d.Store, callback: d.CallbackURL, back: newBackChannel(nil), held: d.Held, period: d.SupervisionPeriod,
-		base: d.BaseDomain, addons: d.Addons, log: d.Logger, clock: clock.System(), refused: map[providerKey]time.Time{}}
+		base: d.BaseDomain, addons: d.Addons, log: d.Logger, clock: clock.System(), refused: map[v1.ObjectRef]time.Time{}}
 	if d.Client != nil {
 		r.back.global = d.Client
 	}
@@ -98,12 +103,14 @@ func NewReconciler(d ReconcilerDeps) *Reconciler {
 // rt is Decision 7's transport.
 func BackChannelClient(rt http.RoundTripper) *http.Client { return newBackChannel(rt).global }
 
-// Reconcile runs one pass over the provider, each runtime.supervisionPeriod and on every change of it, its Secrets or
-// a watched object; it makes no call while the namespace is held (ADR-0290, ADR-0336 Decision 3).
+// Reconcile runs one pass over an OIDCProvider or an OIDCClient, each runtime.supervisionPeriod and on every change of
+// it, its Secrets or a watched object; it makes no call while the namespace is held (ADR-0290, ADR-0336 Decision 3).
 func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (controller.Result, error) {
-	const op = "oidc.Reconcile"
 	if r.held.HeldIn(req.Namespace) {
 		return controller.Result{RequeueAfter: r.period}, nil
+	}
+	if req.GVK.Kind == v1.KindOIDCClient {
+		return r.reconcileClient(ctx, req)
 	}
 	s, err := read(ctx, r.store, r.addons, req.Namespace, req.Name)
 	if fault.KindOf(err) == fault.NotFound {
@@ -118,12 +125,44 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 		return controller.Result{}, err
 	}
 	p.Status.ObservedGeneration = p.Generation
-	if after, _ := json.Marshal(p.Status); string(after) != string(before) {
-		if _, err := r.store.Update(ctx, p); err != nil {
+	after, _ := json.Marshal(p.Status)
+	return r.save(ctx, p, string(after) != string(before))
+}
+
+// reconcileClient runs one pass over an OIDCClient (ADR-0376 Decision 5).
+func (r *Reconciler) reconcileClient(ctx context.Context, req controller.Request) (controller.Result, error) {
+	const op = "oidc.reconcileClient"
+	obj, err := r.store.Get(ctx, v1.KindOIDCClient.GVK(), req.Namespace, req.Name)
+	switch {
+	case fault.KindOf(err) == fault.NotFound:
+		return controller.Result{}, nil // the owner collector deletes its Secret; the provider purges the client
+	case err != nil:
+		return controller.Result{}, fault.Wrapf(err, fault.KindOf(err), op, "get OIDCClient %s/%s", req.Namespace, req.Name)
+	}
+	c, ok := obj.(*v1.OIDCClient)
+	if !ok {
+		return controller.Result{}, fault.Internalf(op, "object %s/%s is not an OIDCClient", req.Namespace, req.Name)
+	}
+	before, _ := json.Marshal(c.Status)
+	if err := r.clientPass(ctx, c); err != nil {
+		return controller.Result{}, err
+	}
+	c.Status.ObservedGeneration = c.Generation
+	after, _ := json.Marshal(c.Status)
+	return r.save(ctx, c, string(after) != string(before))
+}
+
+// save writes o when the pass changed its status, and runs the next pass after runtime.supervisionPeriod; a write that
+// lost a race runs it at once.
+func (r *Reconciler) save(ctx context.Context, o v1.Object, changed bool) (controller.Result, error) {
+	if changed {
+		if _, err := r.store.Update(ctx, o); err != nil {
 			if fault.KindOf(err) == fault.Conflict {
 				return controller.Result{Requeue: true}, nil
 			}
-			return controller.Result{}, fault.Wrapf(err, fault.KindOf(err), op, "update OIDCProvider %s/%s status", p.Namespace, p.Name)
+			m := o.GetObjectMeta()
+			return controller.Result{}, fault.Wrapf(err, fault.KindOf(err), "oidc.Reconcile", "update %s %s/%s status",
+				o.GroupVersionKind().Kind, m.Namespace, m.Name)
 		}
 	}
 	return controller.Result{RequeueAfter: r.period}, nil
@@ -140,17 +179,7 @@ func (r *Reconciler) pass(ctx context.Context, s *source) error {
 		}
 		s.session = sec
 	}
-	if _, cerr := s.check(); cerr != nil {
-		notReady(p, cerr.reason, cerr.message)
-		return nil
-	}
-	address, cerr := s.address()
-	if cerr != nil {
-		notReady(p, cerr.reason, cerr.message)
-		return nil
-	}
-	c := r.back.client(address)
-	d, cerr := discover(ctx, c, p.Spec.Issuer, address)
+	d, address, c, cerr := r.reach(ctx, s, "")
 	if cerr != nil {
 		notReady(p, cerr.reason, cerr.message)
 		return nil
@@ -162,12 +191,111 @@ func (r *Reconciler) pass(ctx context.Context, s *source) error {
 		p.Status.Conditions = slices.DeleteFunc(p.Status.Conditions, func(c v1.Condition) bool { return c.Type == v1.ConditionClientSynced })
 		return nil
 	}
-	return r.upkeep(ctx, s, d, address, c)
+	return r.upkeep(ctx, providerRegistrant(p, s.client), d, address, c)
+}
+
+// clientPass runs ADR-0336 Decisions 2 to 4, 6 and 7 for an OIDCClient, after its provider's checks: a missing provider
+// is ProviderNotFound, and one that fails a check of ADR-0335 Decision 10 other than ClientSecretMissing is
+// ProviderNotReady; a provider Pending for want of its own client holds no client back (ADR-0376 Decision 5).
+func (r *Reconciler) clientPass(ctx context.Context, c *v1.OIDCClient) error {
+	s, err := read(ctx, r.store, r.addons, c.Namespace, c.Spec.Provider)
+	switch {
+	case fault.KindOf(err) == fault.NotFound:
+		notReady(c, router.ReasonProviderNotFound, fmt.Sprintf("spec.provider %q names no OIDCProvider of namespace %s", c.Spec.Provider, c.Namespace))
+		return nil
+	case err != nil:
+		return err
+	}
+	d, address, hc, cerr := r.reach(ctx, s, c.Name)
+	if cerr != nil {
+		notReady(c, ReasonProviderNotReady, fmt.Sprintf("the OIDCProvider %q fails its check %s: %s", c.Spec.Provider, cerr.reason, cerr.message))
+		return nil
+	}
+	sec, err := secret(ctx, r.store, c.Namespace, c.ClientSecretName())
+	if err != nil {
+		return err
+	}
+	return r.upkeep(ctx, clientRegistrant(c, s.provider, sec), d, address, hc)
+}
+
+// reach runs ADR-0335 Decision 10's checks for a sign-in with client, "" for the provider's own, and reads the
+// provider's discovery: the document, the engine's own address and the client that reaches the provider.
+func (r *Reconciler) reach(ctx context.Context, s *source, client v1.ObjectName) (discovery, string, *http.Client, *checkError) {
+	if _, cerr := s.check(client); cerr != nil {
+		return discovery{}, "", nil, cerr
+	}
+	address, cerr := s.address()
+	if cerr != nil {
+		return discovery{}, "", nil, cerr
+	}
+	c := r.back.client(address)
+	d, cerr := discover(ctx, c, s.provider.Spec.Issuer, address)
+	return d, address, c, cerr
+}
+
+// registrant is a client funcd registers and keeps at a provider (ADR-0336): an OIDCProvider's own, or an OIDCClient,
+// which the same code keeps (ADR-0376 Decision 5). owner owns the client's Secret and holds the status the code writes;
+// the other fields are what the pass read at its start.
+type registrant struct {
+	owner       v1.StatusObject
+	stance      stanceKey
+	secretName  v1.ObjectName
+	secret      *v1.Secret // nil when missing
+	clientName  string     // the client_name it registers
+	tokenSecret v1.ObjectName
+	rotate      int64
+	clientID    *string
+	callbacks   *[]string
+	observed    *int64
+}
+
+// stanceKey is what a host's stance names to sign in with a registrant's client: the provider and the client, "" for
+// the provider's own (ADR-0376 Decision 3).
+type stanceKey struct {
+	provider v1.ObjectName
+	client   v1.ObjectName
+}
+
+// providerRegistrant is the own client of p, which client.registration has funcd register.
+func providerRegistrant(p *v1.OIDCProvider, sec *v1.Secret) registrant {
+	reg := p.Spec.Client.Registration
+	return registrant{owner: p, stance: stanceKey{provider: p.Name}, secretName: p.ClientSecretName(), secret: sec,
+		clientName: fmt.Sprintf("funcd %s %s", p.Namespace, p.Name), tokenSecret: reg.TokenSecret, rotate: reg.Rotate,
+		clientID: &p.Status.ClientID, callbacks: &p.Status.Callbacks, observed: &p.Status.ObservedRotate}
+}
+
+// clientRegistrant is the client c, registered at p with the provider's tokenSecret when it sets one; its client_name is
+// its displayName, else funcd <ns> <name> (ADR-0376 Decision 5).
+func clientRegistrant(c *v1.OIDCClient, p *v1.OIDCProvider, sec *v1.Secret) registrant {
+	g := registrant{owner: c, stance: stanceKey{provider: c.Spec.Provider, client: c.Name}, secretName: c.ClientSecretName(),
+		secret: sec, clientName: cmp.Or(c.Spec.DisplayName, fmt.Sprintf("funcd %s %s", c.Namespace, c.Name)), rotate: c.Spec.Rotate,
+		clientID: &c.Status.ClientID, callbacks: &c.Status.Callbacks, observed: &c.Status.ObservedRotate}
+	if reg := p.Spec.Client.Registration; reg != nil {
+		g.tokenSecret = reg.TokenSecret
+	}
+	return g
+}
+
+func (g registrant) ref() v1.ObjectRef {
+	m := g.owner.GetObjectMeta()
+	return v1.ObjectRef{Kind: g.owner.GroupVersionKind().Kind, Namespace: m.Namespace, Name: m.Name}
+}
+
+// noun is what a message calls the owner.
+func (g registrant) noun() string {
+	if g.stance.client != "" {
+		return "client"
+	}
+	return "provider"
+}
+
+func (g registrant) notOwned() string {
+	return fmt.Sprintf("the Secret %q exists and funcd did not write it for this %s; it is left alone", g.secretName, g.noun())
 }
 
 // upkeepPass is one pass's inputs: the callbacks and rotate it read at its start (ADR-0336 Decision 3).
 type upkeepPass struct {
-	s         *source
+	g         registrant
 	d         discovery
 	address   string
 	client    *http.Client
@@ -175,29 +303,27 @@ type upkeepPass struct {
 	rotate    int64
 }
 
-// upkeep registers or keeps the client (ADR-0336 Decisions 2, 3 and 7).
-func (r *Reconciler) upkeep(ctx context.Context, s *source, d discovery, address string, c *http.Client) error {
-	p := s.provider
-	callbacks, err := r.callbacks(ctx, p)
+// upkeep registers or keeps g's client (ADR-0336 Decisions 2, 3 and 7).
+func (r *Reconciler) upkeep(ctx context.Context, g registrant, d discovery, address string, c *http.Client) error {
+	callbacks, err := r.callbacks(ctx, g.ref().Namespace, g.stance)
 	if err != nil {
 		return err
 	}
-	u := upkeepPass{s: s, d: d, address: address, client: c, callbacks: callbacks, rotate: p.Spec.Client.Registration.Rotate}
-	own, ok := s.ownClient()
-	if s.client != nil && !ok {
-		notReady(p, ReasonSecretNotOwned, fmt.Sprintf("the Secret %q exists and funcd did not write it for this provider; it is left alone", p.ClientSecretName()))
+	u := upkeepPass{g: g, d: d, address: address, client: c, callbacks: callbacks, rotate: g.rotate}
+	if g.secret != nil && !ownedstore.Marked(g.secret.OwnerReferences, g.owner) {
+		notReady(g.owner, ReasonSecretNotOwned, g.notOwned())
 		return nil
 	}
-	cur := storedOf(own)
+	cur := storedOf(g.secret)
 	if len(callbacks) == 0 {
-		msg := "no host signs callers in with this provider"
+		msg := "no host signs callers in with this " + g.noun()
 		if cur != nil {
-			p.Status.ClientID = cur.id
-			ready(p)
-			upkept(p, ReasonUnused, msg+"; the client is kept")
+			*g.clientID = cur.id
+			ready(g.owner)
+			upkept(g.owner, ReasonUnused, msg+"; the client is kept")
 		} else {
-			notReady(p, ReasonUnused, msg+"; nothing is registered")
-			upkept(p, ReasonUnused, msg)
+			notReady(g.owner, ReasonUnused, msg+"; nothing is registered")
+			upkept(g.owner, ReasonUnused, msg)
 		}
 		return nil
 	}
@@ -213,28 +339,30 @@ func (r *Reconciler) upkeep(ctx context.Context, s *source, d discovery, address
 	case gone(status):
 		return r.registerNew(ctx, u, fmt.Sprintf("the provider no longer knows the client (%d)", status))
 	case err != nil:
-		ready(p)
-		upkept(p, ReasonRegistrationFailed, "the client could not be read: "+err.Error())
+		ready(g.owner)
+		upkept(g.owner, ReasonRegistrationFailed, "the client could not be read: "+err.Error())
 		return nil
 	}
 	token := cmpOr(info.RegistrationToken, cur.token)
 	stale := !masked(info.ClientSecret) && info.ClientSecret != cur.secret
-	drift := !slices.Equal(callbacks, p.Status.Callbacks) || !sameSet(callbacks, info.RedirectURIs)
-	pending := u.rotate > p.Status.ObservedRotate
+	drift := !slices.Equal(callbacks, *g.callbacks) || !sameSet(callbacks, info.RedirectURIs)
+	// A read that leaves out client_name triggers nothing (ADR-0376 Decision 5).
+	renamed := info.ClientName != "" && info.ClientName != g.clientName
+	pending := u.rotate > *g.observed
 	// A refused rotation goes again once each supervision period, no faster.
-	rotation := pending && !r.refusedRecently(p)
-	if !stale && !drift && !rotation {
+	rotation := pending && !r.refusedRecently(g)
+	if !stale && !drift && !renamed && !rotation {
 		if token != cur.token {
 			next := *cur
 			next.token = token
-			if err := r.write(ctx, p, next); err != nil {
-				return r.issueFailed(p, true, err)
+			if err := r.write(ctx, g, next); err != nil {
+				return r.issueFailed(g, true, err)
 			}
 		}
-		p.Status.ClientID = cur.id
-		ready(p)
+		*g.clientID = cur.id
+		ready(g.owner)
 		if !pending {
-			upkept(p, "", "")
+			upkept(g.owner, "", "")
 		}
 		return nil
 	}
@@ -244,16 +372,16 @@ func (r *Reconciler) upkeep(ctx context.Context, s *source, d discovery, address
 // update sends RFC 7592's PUT and stores its answer, then records the callbacks and rotate the pass read; a rotation
 // whose answer keeps the stored secret is RotationRefused, and a gone client is registered again.
 func (r *Reconciler) update(ctx context.Context, u upkeepPass, cur stored, uri, token string) error {
-	p := u.s.provider
-	body := metadata(p, u.callbacks, u.d.authMethod())
+	g := u.g
+	body := metadata(g.clientName, u.callbacks, u.d.authMethod())
 	body.ClientID = cur.id
 	info, status, err := register(ctx, u.client, http.MethodPut, uri, token, &body)
 	switch {
 	case gone(status):
 		return r.registerNew(ctx, u, fmt.Sprintf("the provider no longer knows the client (%d)", status))
 	case err != nil:
-		ready(p)
-		upkept(p, ReasonRegistrationFailed, "the client could not be updated: "+err.Error())
+		ready(g.owner)
+		upkept(g.owner, ReasonRegistrationFailed, "the client could not be updated: "+err.Error())
 		return nil
 	}
 	answered := info.ClientSecret
@@ -262,48 +390,49 @@ func (r *Reconciler) update(ctx context.Context, u upkeepPass, cur stored, uri, 
 	}
 	next := stored{id: cmpOr(info.ClientID, cur.id), secret: cmpOr(answered, cur.secret),
 		token: cmpOr(info.RegistrationToken, token), uri: cmpOr(info.RegistrationURI, cur.uri)}
-	refused := u.rotate > p.Status.ObservedRotate && next.secret == cur.secret
+	refused := u.rotate > *g.observed && next.secret == cur.secret
 	if next != cur {
-		if err := r.write(ctx, p, next); err != nil {
-			return r.issueFailed(p, true, err)
+		if err := r.write(ctx, g, next); err != nil {
+			return r.issueFailed(g, true, err)
 		}
 	}
-	p.Status.Callbacks, p.Status.ClientID = u.callbacks, next.id
-	ready(p)
+	*g.callbacks, *g.clientID = u.callbacks, next.id
+	ready(g.owner)
 	if refused {
 		r.mu.Lock()
-		r.refused[providerKey{p.Namespace, p.Name}] = r.clock.Now()
+		r.refused[g.ref()] = r.clock.Now()
 		r.mu.Unlock()
-		upkept(p, ReasonRotationRefused, fmt.Sprintf("the provider kept the client's secret on the update; rotate %d is sent again each %s", u.rotate, r.period))
+		upkept(g.owner, ReasonRotationRefused, fmt.Sprintf("the provider kept the client's secret on the update; rotate %d is sent again each %s", u.rotate, r.period))
 		return nil
 	}
-	p.Status.ObservedRotate = u.rotate
-	upkept(p, "", "")
+	*g.observed = u.rotate
+	upkept(g.owner, "", "")
 	return nil
 }
 
 // registerNew registers the client (RFC 7591 POST), stores the answer and records what the pass read.
 func (r *Reconciler) registerNew(ctx context.Context, u upkeepPass, why string) error {
-	p := u.s.provider
+	g := u.g
+	ref := g.ref()
 	if why != "" {
-		r.log.InfoContext(ctx, "registering the client again", "namespace", p.Namespace, "provider", p.Name, "why", why)
+		r.log.InfoContext(ctx, "registering the client again", "namespace", ref.Namespace, "kind", ref.Kind, "name", ref.Name, "why", why)
 	}
 	fail := func(msg string) error {
-		notReady(p, ReasonRegistrationFailed, msg)
-		upkept(p, ReasonRegistrationFailed, msg)
+		notReady(g.owner, ReasonRegistrationFailed, msg)
+		upkept(g.owner, ReasonRegistrationFailed, msg)
 		return nil
 	}
 	if u.d.RegistrationEndpoint == "" {
 		return fail("the discovery document names no registration_endpoint")
 	}
 	token := ""
-	if name := p.Spec.Client.Registration.TokenSecret; name != "" {
-		sec, err := secret(ctx, r.store, p.Namespace, name)
+	if name := g.tokenSecret; name != "" {
+		sec, err := secret(ctx, r.store, ref.Namespace, name)
 		if err != nil {
 			return err
 		}
 		if sec == nil || len(sec.Spec.Data[keyTokenSecret]) == 0 {
-			return fail(fmt.Sprintf("the Secret %q of spec.client.registration.tokenSecret holds no %s", name, keyTokenSecret))
+			return fail(fmt.Sprintf("the Secret %q of the provider's spec.client.registration.tokenSecret holds no %s", name, keyTokenSecret))
 		}
 		token = string(sec.Spec.Data[keyTokenSecret])
 	}
@@ -311,7 +440,7 @@ func (r *Reconciler) registerNew(ctx context.Context, u upkeepPass, why string) 
 	if err != nil {
 		return fail(err.Error())
 	}
-	body := metadata(p, u.callbacks, u.d.authMethod())
+	body := metadata(g.clientName, u.callbacks, u.d.authMethod())
 	info, _, err := register(ctx, u.client, http.MethodPost, endpoint, token, &body)
 	if err != nil {
 		return fail("the client could not be registered: " + err.Error())
@@ -320,29 +449,29 @@ func (r *Reconciler) registerNew(ctx context.Context, u upkeepPass, why string) 
 	if next.id == "" || next.secret == "" || next.uri == "" {
 		return fail("the registration's answer holds no client_id, client_secret or registration_client_uri")
 	}
-	if err := r.write(ctx, p, next); err != nil {
-		return r.issueFailed(p, false, err)
+	if err := r.write(ctx, g, next); err != nil {
+		return r.issueFailed(g, false, err)
 	}
-	p.Status.Callbacks, p.Status.ObservedRotate, p.Status.ClientID = u.callbacks, u.rotate, next.id
-	ready(p)
-	upkept(p, "", "")
+	*g.callbacks, *g.observed, *g.clientID = u.callbacks, u.rotate, next.id
+	ready(g.owner)
+	upkept(g.owner, "", "")
 	return nil
 }
 
 // issueFailed reports a failed Secret write: on ClientSynced while a usable client exists, else on Ready. A Secret
 // another wrote since the pass began is SecretNotOwned.
-func (r *Reconciler) issueFailed(p *v1.OIDCProvider, usable bool, err error) error {
+func (r *Reconciler) issueFailed(g registrant, usable bool, err error) error {
 	reason, msg := ReasonSecretIssueFailed, "the client could not be written to its Secret: "+err.Error()
 	if errors.Is(err, ownedstore.ErrNotOwned) {
-		reason, msg = ReasonSecretNotOwned, fmt.Sprintf("the Secret %q exists and funcd did not write it for this provider; it is left alone", p.ClientSecretName())
+		reason, msg = ReasonSecretNotOwned, g.notOwned()
 	}
 	if usable && reason == ReasonSecretIssueFailed {
-		ready(p)
-		upkept(p, reason, msg)
+		ready(g.owner)
+		upkept(g.owner, reason, msg)
 		return nil
 	}
-	notReady(p, reason, msg)
-	upkept(p, reason, msg)
+	notReady(g.owner, reason, msg)
+	upkept(g.owner, reason, msg)
 	return nil
 }
 
@@ -370,31 +499,33 @@ func (r *Reconciler) createSessionSecret(ctx context.Context, p *v1.OIDCProvider
 	return out, nil
 }
 
-// write writes the client into the Secret, owned by the provider as an Identity owns its credential (ADR-0135,
-// ADR-0336 Decision 2): a Secret of that name funcd did not write is ownedstore.ErrNotOwned.
-func (r *Reconciler) write(ctx context.Context, p *v1.OIDCProvider, c stored) error {
+// write writes the client into g's Secret, owned by its owner as an Identity owns its credential (ADR-0135, ADR-0336
+// Decision 2): a Secret of that name funcd did not write is ownedstore.ErrNotOwned.
+func (r *Reconciler) write(ctx context.Context, g registrant, c stored) error {
 	obj, _ := v1.NewObject(v1.KindSecret)
 	sec, _ := obj.(*v1.Secret)
-	sec.Namespace, sec.Name, sec.ResourceGroup = p.Namespace, p.ClientSecretName(), p.ResourceGroup
+	m := g.owner.GetObjectMeta()
+	sec.Namespace, sec.Name, sec.ResourceGroup = m.Namespace, g.secretName, m.ResourceGroup
 	sec.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{keyClientID: []byte(c.id),
 		keyClientSecret: []byte(c.secret), keyRegistrationToken: []byte(c.token), keyRegistrationURI: []byte(c.uri)}}
-	_, err := ownedstore.Ensure(ctx, r.store, p, sec, v1.DeletionDelete)
+	_, err := ownedstore.Ensure(ctx, r.store, g.owner, sec, v1.DeletionDelete)
 	return err
 }
 
-func (r *Reconciler) refusedRecently(p *v1.OIDCProvider) bool {
+func (r *Reconciler) refusedRecently(g registrant) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	at, ok := r.refused[providerKey{p.Namespace, p.Name}]
+	at, ok := r.refused[g.ref()]
 	return ok && r.clock.Now().Sub(at) < r.period
 }
 
-// callbacks are the sorted callbacks of every host whose effective stance names p (ADR-0336 Decision 2): a rule's,
+// callbacks are the sorted callbacks of every host whose effective stance names want (ADR-0336 Decision 2): a rule's,
 // else its Route's, else the Namespace's edgeDefaults.auth; a Function served by name has its ingress.auth, else the
-// Namespace's, on the namespace host; an add-on object has its own ingress.auth only (ADR-0332 Decision 5).
-func (r *Reconciler) callbacks(ctx context.Context, p *v1.OIDCProvider) ([]string, error) {
+// Namespace's, on the namespace host; an add-on object has its own ingress.auth only (ADR-0332 Decision 5). A stance
+// names its client with its provider, so the provider's own client keeps only the hosts that name no client (ADR-0376
+// Decision 5).
+func (r *Reconciler) callbacks(ctx context.Context, ns v1.NamespaceName, want stanceKey) ([]string, error) {
 	const op = "oidc.callbacks"
-	ns := p.Namespace
 	nsSpec, err := namespaceSpec(ctx, r.store, ns)
 	if err != nil {
 		return nil, err
@@ -405,7 +536,10 @@ func (r *Reconciler) callbacks(ctx context.Context, p *v1.OIDCProvider) ([]strin
 	}
 	nsHost := router.NamespaceHost(ns, r.base)
 	hosts := map[string]bool{}
-	names := func(a *v1.RouteAuth) bool { provider, _, ok := a.OIDC(); return ok && provider == p.Name }
+	names := func(a *v1.RouteAuth) bool {
+		provider, _, ok := a.OIDC()
+		return ok && provider == want.provider && a.Client == want.client
+	}
 	routes, err := r.store.List(ctx, v1.KindRoute.GVK(), store.ListOptions{Namespace: ns})
 	if err != nil {
 		return nil, fault.Wrapf(err, fault.KindOf(err), op, "list the Routes of %s", ns)
@@ -493,21 +627,24 @@ func cmpOr(vals ...string) string {
 	return ""
 }
 
-func ready(p *v1.OIDCProvider) {
-	p.Status.Phase = v1.PhaseReady
-	p.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionTrue, Reason: ReasonClientReady, ObservedGeneration: p.Generation})
+func ready(o v1.StatusObject) {
+	st := o.GetStatus()
+	st.Phase = v1.PhaseReady
+	st.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionTrue, Reason: ReasonClientReady, ObservedGeneration: o.GetObjectMeta().Generation})
 }
 
-func notReady(p *v1.OIDCProvider, reason, message string) {
-	p.Status.Phase = v1.PhasePending
-	p.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: p.Generation})
+func notReady(o v1.StatusObject, reason, message string) {
+	st := o.GetStatus()
+	st.Phase = v1.PhasePending
+	st.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionFalse, Reason: reason, Message: message,
+		ObservedGeneration: o.GetObjectMeta().Generation})
 }
 
 // upkept sets ClientSynced: True, with no reason, when reason is "", else False with reason.
-func upkept(p *v1.OIDCProvider, reason, message string) {
-	c := v1.Condition{Type: v1.ConditionClientSynced, Status: v1.ConditionTrue, ObservedGeneration: p.Generation}
+func upkept(o v1.StatusObject, reason, message string) {
+	c := v1.Condition{Type: v1.ConditionClientSynced, Status: v1.ConditionTrue, ObservedGeneration: o.GetObjectMeta().Generation}
 	if reason != "" {
 		c.Status, c.Reason, c.Message = v1.ConditionFalse, reason, message
 	}
-	p.Status.Conditions.Set(c)
+	o.GetStatus().Conditions.Set(c)
 }

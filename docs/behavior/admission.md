@@ -105,6 +105,7 @@ New words: Schema, Refused, DryRun, Store.
 | `MaxKeyBytesLimit` | 64000 | `api/types/v1alpha1/kvstore.go` |
 | `MaxValueBytesLimit` | 1MiB | `api/types/v1alpha1/kvstore.go` |
 | `nameSuffixHexBytes` | 4 | `api/types/v1alpha1/metadata.go` |
+| `maxOIDCClientDisplayName` | 100 | `api/types/v1alpha1/oidcclient.go` |
 | `MinCPU` | `0.01` | `api/types/v1alpha1/resources.go` |
 | `maxRevisionName` | 63 | `api/types/v1alpha1/revision.go` |
 | `SiteRuntimeConfigMaxBytes` | 32KiB | `api/types/v1alpha1/site.go` |

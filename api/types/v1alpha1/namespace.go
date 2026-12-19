@@ -74,7 +74,9 @@ type EdgeDefaults struct {
 type EdgeAuth struct {
 	Mode AuthMode `json:"mode,omitempty" doc:"authenticated admits only a caller whose token, sent as Authorization: Bearer or X-Api-Key, may get the namespace's Functions; others get 401 or 403, and every caller gets 401 while server.auth.edge is off. oidc signs callers in with the OIDCProvider that provider names. open, or empty, admits anyone. It reaches no Lake's or add-on object's address."`
 	// Provider and Unauthenticated are the oidc stance's (ADR-0335 Decision 2), refused with another mode.
-	Provider        ObjectName      `json:"provider,omitempty" doc:"With mode oidc, the OIDCProvider of the namespace that signs callers in; required with oidc and refused with another mode. The namespace shows a ProviderNotFound condition while it names no OIDCProvider."`
+	Provider ObjectName `json:"provider,omitempty" doc:"With mode oidc, the OIDCProvider of the namespace that signs callers in; required with oidc and refused with another mode. The namespace shows a ProviderNotFound condition while it names no OIDCProvider."`
+	// Client names the OIDCClient the hosts that inherit the stance sign in with (ADR-0376 Decision 3).
+	Client          ObjectName      `json:"client,omitempty" doc:"With mode oidc, an OIDCClient of the provider that the host signs in with; unset, the provider's own client. Refused with another mode."`
 	Unauthenticated Unauthenticated `json:"unauthenticated,omitempty" doc:"With mode oidc, what a call that is not signed in gets: redirect, the default, 401 or allow, as on a Route's auth. Refused with another mode."`
 }
 
@@ -83,7 +85,7 @@ func (a *EdgeAuth) RouteAuth() *RouteAuth {
 	if a == nil {
 		return nil
 	}
-	return &RouteAuth{Mode: a.Mode, Provider: a.Provider, Unauthenticated: a.Unauthenticated}
+	return &RouteAuth{Mode: a.Mode, Provider: a.Provider, Client: a.Client, Unauthenticated: a.Unauthenticated}
 }
 
 // NamespaceStatus holds the observed state.

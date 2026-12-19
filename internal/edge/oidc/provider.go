@@ -196,10 +196,11 @@ func secret(ctx context.Context, st store.Store, ns v1.NamespaceName, name v1.Ob
 	return sec, nil
 }
 
-// check runs ADR-0335 Decision 10's checks before discovery, in its order: the session Secret and key, a
-// credentialsSecret's keys, and an add-on object behind the provider. It returns the session key. With
-// spec.sessionSecret unset, the generated Secret counts only with the provider's marker (ADR-0375 Decision 10).
-func (s *source) check() ([]byte, *checkError) {
+// check runs ADR-0335 Decision 10's checks before discovery, in its order, for a sign-in with client, "" for the
+// provider's own: the session Secret and key, a credentialsSecret's keys, which no OIDCClient reads (ADR-0376 Decisions
+// 4 and 5), and an add-on object behind the provider. It returns the session key. With spec.sessionSecret unset, the
+// generated Secret counts only with the provider's marker (ADR-0375 Decision 10).
+func (s *source) check(client v1.ObjectName) ([]byte, *checkError) {
 	p := s.provider
 	name, generated := p.SessionSecretName(), p.Spec.SessionSecret == ""
 	if s.session == nil {
@@ -218,7 +219,8 @@ func (s *source) check() ([]byte, *checkError) {
 	if len(key) != sessionKeyBytes {
 		return nil, &checkError{ReasonSessionKeyInvalid, fmt.Sprintf("%s of the Secret %q holds %d bytes, not %d", keySessionKey, name, len(key), sessionKeyBytes)}
 	}
-	if p.Spec.Client.Registration == nil && (s.client == nil || len(s.client.Spec.Data[keyClientID]) == 0 || len(s.client.Spec.Data[keyClientSecret]) == 0) {
+	if client == "" && p.Spec.Client.Registration == nil && (s.client == nil || len(s.client.Spec.Data[keyClientID]) == 0 ||
+		len(s.client.Spec.Data[keyClientSecret]) == 0) {
 		return nil, &checkError{ReasonClientSecretMissing, fmt.Sprintf("the Secret %q of spec.client.credentialsSecret does not hold %s and %s", p.Spec.Client.CredentialsSecret, keyClientID, keyClientSecret)}
 	}
 	if a := s.addon; a != nil {
@@ -268,4 +270,65 @@ func (s *source) credentials() (id, secret string) {
 		return "", ""
 	}
 	return string(sec.Spec.Data[keyClientID]), string(sec.Spec.Data[keyClientSecret])
+}
+
+// clientSource is an OIDCClient of a provider and its Secret, nil when missing (ADR-0376 Decisions 4 and 5).
+type clientSource struct {
+	client *v1.OIDCClient
+	secret *v1.Secret
+}
+
+// readClient reads the OIDCClient name of p's namespace and its Secret; a client that is missing, or another provider's,
+// is an error.
+func readClient(ctx context.Context, st store.Store, p *v1.OIDCProvider, name v1.ObjectName) (*clientSource, error) {
+	const op = "oidc.readClient"
+	obj, err := st.Get(ctx, v1.KindOIDCClient.GVK(), p.Namespace, name)
+	if err != nil {
+		return nil, fault.Wrapf(err, fault.KindOf(err), op, "get OIDCClient %s/%s", p.Namespace, name)
+	}
+	c, ok := obj.(*v1.OIDCClient)
+	if !ok {
+		return nil, fault.Internalf(op, "object %s/%s is not an OIDCClient", p.Namespace, name)
+	}
+	if c.Spec.Provider != p.Name {
+		return nil, fault.Invalidf(op, "the OIDCClient %s/%s is a client of the OIDCProvider %q, not of %q", p.Namespace, name, c.Spec.Provider, p.Name)
+	}
+	return clientOf(ctx, st, c)
+}
+
+// clientsOf are the OIDCClients of p's namespace whose provider is p, in name order.
+func clientsOf(ctx context.Context, st store.Store, p *v1.OIDCProvider) ([]*clientSource, error) {
+	list, err := st.List(ctx, v1.KindOIDCClient.GVK(), store.ListOptions{Namespace: p.Namespace})
+	if err != nil {
+		return nil, fault.Wrapf(err, fault.KindOf(err), "oidc.clientsOf", "list the OIDCClients of %s", p.Namespace)
+	}
+	var out []*clientSource
+	for _, o := range list.Items {
+		c, ok := o.(*v1.OIDCClient)
+		if !ok || c.Spec.Provider != p.Name {
+			continue
+		}
+		cs, err := clientOf(ctx, st, c)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cs)
+	}
+	return out, nil
+}
+
+func clientOf(ctx context.Context, st store.Store, c *v1.OIDCClient) (*clientSource, error) {
+	sec, err := secret(ctx, st, c.Namespace, c.ClientSecretName())
+	if err != nil {
+		return nil, err
+	}
+	return &clientSource{client: c, secret: sec}, nil
+}
+
+// credentials are the client's ID and secret, empty unless its Secret is the client's own (ADR-0376 Decision 5).
+func (c *clientSource) credentials() (id, secret string) {
+	if c.secret == nil || !ownedstore.Marked(c.secret.OwnerReferences, c.client) {
+		return "", ""
+	}
+	return string(c.secret.Spec.Data[keyClientID]), string(c.secret.Spec.Data[keyClientSecret])
 }

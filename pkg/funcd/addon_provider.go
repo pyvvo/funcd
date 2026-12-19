@@ -261,6 +261,7 @@ func (s *addonProvider) build(d addonDeps) error {
 	d.ctrl.Watches(v1.KindAppRevision.GVK(), rec.MapAppRevision)
 	d.ctrl.Watches(v1.KindSecret.GVK(), rec.MapSecret)
 	d.ctrl.Watches(v1.KindOIDCProvider.GVK(), rec.MapOIDCProvider)
+	d.ctrl.Watches(v1.KindOIDCClient.GVK(), rec.MapOIDCClient)
 	d.ctrl.Watches(v1.KindRestore.GVK(), rec.MapRestore)
 	d.ctrl.Watches(v1.KindAddonObject.GVK(), rec.MapSettings)
 	return nil

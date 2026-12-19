@@ -35,6 +35,7 @@ type StubHandlers struct {
 	sqlDatabases     map[string]v1.SQLDatabase
 	identities       map[string]v1.Identity
 	oidcProviders    map[string]v1.OIDCProvider
+	oidcClients      map[string]v1.OIDCClient
 	roles            map[string]v1.Role
 	rolesAssignments map[string]v1.RolesAssignment
 	sites            map[string]v1.Site
@@ -78,6 +79,7 @@ func NewStubHandlers() *StubHandlers {
 		sqlDatabases:     make(map[string]v1.SQLDatabase),
 		identities:       make(map[string]v1.Identity),
 		oidcProviders:    make(map[string]v1.OIDCProvider),
+		oidcClients:      make(map[string]v1.OIDCClient),
 		roles:            make(map[string]v1.Role),
 		rolesAssignments: make(map[string]v1.RolesAssignment),
 		sites:            make(map[string]v1.Site),
@@ -707,6 +709,26 @@ func (s *StubHandlers) ReplaceOIDCProvider(_ context.Context, ns v1.NamespaceNam
 
 func (s *StubHandlers) DeleteOIDCProvider(_ context.Context, ns v1.NamespaceName, name v1.ObjectName, _ string) error {
 	return stubDelete(s, s.oidcProviders, "OIDCProvider", nsKey(ns, name))
+}
+
+func (s *StubHandlers) GetOIDCClient(_ context.Context, ns v1.NamespaceName, name v1.ObjectName) (v1.OIDCClient, error) {
+	return stubGet(s, s.oidcClients, "OIDCClient", nsKey(ns, name))
+}
+
+func (s *StubHandlers) CreateOIDCClient(_ context.Context, c v1.OIDCClient) (v1.OIDCClient, error) {
+	return stubPut(s, s.oidcClients, "OIDCClient", nsKey(c.Namespace, c.Name), c, false)
+}
+
+func (s *StubHandlers) ListOIDCClients(_ context.Context, ns v1.NamespaceName) ([]v1.OIDCClient, error) {
+	return stubList(s, s.oidcClients, ns)
+}
+
+func (s *StubHandlers) ReplaceOIDCClient(_ context.Context, ns v1.NamespaceName, name v1.ObjectName, c v1.OIDCClient) (v1.OIDCClient, error) {
+	return stubPut(s, s.oidcClients, "OIDCClient", nsKey(ns, name), c, true)
+}
+
+func (s *StubHandlers) DeleteOIDCClient(_ context.Context, ns v1.NamespaceName, name v1.ObjectName, _ string) error {
+	return stubDelete(s, s.oidcClients, "OIDCClient", nsKey(ns, name))
 }
 
 func (s *StubHandlers) GetRole(_ context.Context, ns v1.NamespaceName, name v1.ObjectName) (v1.Role, error) {

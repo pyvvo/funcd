@@ -105,6 +105,24 @@ paths answer 503.
 | `401` | 401 |
 | `allow` | Passes, with no principal |
 
+## An App's own client
+
+An App can declare its own client under the namespace's provider, so the provider's sign-in page, rauthy's included,
+shows the App's name, its `displayName`, rather than `funcd <namespace> <provider>`.
+Its [`oidcClients`](spec.md#oidcclient) entry names the provider and a `displayName`, and its Route names the client
+in `auth.client`
+([complete file](https://github.com/pyvvo/funcd/blob/main/api/types/v1alpha1/examples/sign-in/oidcclient.yaml)):
+
+::include[../../../../../api/types/v1alpha1/examples/sign-in/oidcclient.yaml#oidcclient]
+
+- funcd registers the client at the provider, as it does the provider's own, with the callbacks of the hosts whose
+  `auth` names it, and writes it to a Secret the client owns, of the client's name. The App's `secrets` need not
+  declare that Secret.
+- The provider's own client keeps the hosts that name no client. The rules of one host sign in with one client: a
+  Route that brings another is not served, with `ClientConflict`, and its paths answer 503.
+- `funcdctl app delete` deletes the client and its Secret. The client stays at the provider until its idle purge.
+- A Function's or a Site's `ingress.auth` and the namespace's `edgeDefaults.auth` take `client` too.
+
 ## Use a client made at the provider
 
 At a provider without dynamic registration, its admin creates the client, a confidential one for the authorization
@@ -153,7 +171,8 @@ Raise [`client.registration.rotate`](spec.md#oidcproviderspecclientregistration)
 
 ## Access
 
-A `developer` manages the OIDCProviders of its namespaces, and a `viewer` reads them. The edge asks neither
+A `developer` manages the OIDCProviders and OIDCClients of its namespaces, so an App may declare a client, and a `viewer`
+reads them. The edge asks neither
 [RBAC nor Cedar](../security/index.md) about a signed-in user.
 
 ## Limits and quotas
@@ -180,9 +199,13 @@ that funcd last applied, and the conditions. While a provider cannot sign users 
 | | `SecretNotOwned`, `SecretIssueFailed` | A Secret of the client's name exists that funcd did not write, or funcd could not write it. |
 | `ClientSynced`, false | `RegistrationFailed`, `SecretIssueFailed`, `RotationRefused` or `Unused` | The client still signs users in, but its redirect URIs or its `rotate` are not applied yet. funcd tries again every `runtime.supervisionPeriod`, 10 seconds by default. |
 
-A Route that names a missing provider is `Pending` with `ProviderNotFound`, and its paths answer 503. A Function or an
-add-on object shows it in the condition `IngressReady`, a Site as `RouteNotReady`, and a Namespace in the condition
+A Route that names a missing provider is `Pending` with `ProviderNotFound`, one that names a missing client with
+`ClientNotFound`, and one whose client is another provider's with `ClientMismatch`; its paths answer 503. A Function or
+an add-on object shows it in the condition `IngressReady`, a Site as `RouteNotReady`, and a Namespace in the condition
 `EdgeDefaultsReady`.
+
+An OIDCClient shows the provider's reasons for its own client, and is `Pending` with `ProviderNotFound` while its
+provider is missing, or `ProviderNotReady` while the provider fails a check, which the message names.
 
 ## Changes and deletion
 
@@ -201,6 +224,7 @@ add-on object shows it in the condition `IngressReady`, a Site as `RouteNotReady
 | `manifest is invalid (<kind> "<name>")`, followed by `spec.auth: mode oidc in namespace default needs a host, since default has no namespace host` | Set the Route's `host`, or the workload's `ingress.host`. |
 | `manifest is invalid`, followed by `spec.auth.provider is required with mode oidc` | Name an OIDCProvider of the namespace. |
 | `manifest is invalid`, followed by `spec.auth.provider and spec.auth.unauthenticated are only for mode oidc` | Set the mode `oidc`, or remove both. |
+| `manifest is invalid`, followed by `spec.auth.client is only for mode oidc` | Set the mode `oidc`, or remove `client`. |
 | `manifest is invalid`, followed by `spec.rules[0].path "/.auth/x" lies under /.auth, the edge's own path on every host` | Choose another path: `/.auth/` is funcd's on every host. |
 | `manifest is invalid`, followed by `spec.client must set exactly one of registration and credentialsSecret` | Keep one of them. |
 

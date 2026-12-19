@@ -28,6 +28,7 @@ This page lists the spec and status fields of App and AppRevision, each with its
 | `jobs` | array of [`App.spec.jobs[]`](#appspecjobs) | The Jobs that the App declares or refers to; no two entries name the same one. An entry leaves kv, buckets, sql, lakes, configMaps and secrets empty, and each store, Lake, ConfigMap and Secret it binds is one that the App's lists of those names declare. A Job part is Ready when its Job is, and its runs count for nothing in the App's readiness: an upgrade waits for no run, and a run that has not ended keeps the revision it pinned. Deleting the App, or dropping the entry, deletes the Job, which ends its runs that have not ended as deleting a Job does. |
 | `kv` | array of [`App.spec.kv[]`](#appspeckv) | The KVStores that the App declares or refers to; no two entries name the same one. A store that an earlier App of this name kept is not this App's: refer to it with a ref entry, since declaring it by name stops the rollout with ChildNotOwned. |
 | `lakes` | array of [`App.spec.lakes[]`](#appspeclakes) | The Lakes that the App declares or refers to; no two entries name the same one. An entry leaves buckets, configMaps and secrets empty; each Bucket and Secret it binds is declared in the App's buckets and secrets. |
+| `oidcClients` | array of [`App.spec.oidcClients[]`](#appspecoidcclients) | The OIDCClients that the App declares or refers to; no two entries name the same one. |
 | `paused` | boolean | While true, funcd only sets the App's Paused condition: it creates no revision, writes or deletes no part and calls no hook. Changing it creates no revision, and a rollout in progress gets a full app.upgradeTimeout again on resume. An apply without it resumes the App; funcdctl app deploy and app rollback keep it as it is. |
 | `requires` | array of [`App.spec.requires[]`](#appspecrequires) | The Apps of this namespace that this App needs. A new revision waits, with no time limit and no part written, until each one exists, is Ready with its spec rolled out and has a spec.version in the range. An App this one requires cannot be deleted, nor updated from inside the range to outside it once this App has started a rollout, and a requirement cycle is refused. |
 | `routes` | array of [`App.spec.routes[]`](#appspecroutes) | The Routes that the App declares or refers to; no two entries name the same one, and none declares a Route under the name of a Site that sites declares, since each Site writes a Route of its own name. |
@@ -86,6 +87,7 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `client` | string, a DNS-1123 label | With mode oidc, an OIDCClient of the provider that the host signs in with; unset, the provider's own client. Refused with another mode. |
 | `mode` | string, one of `""`, `authenticated`, `open`, `oidc` | How the edge checks callers. authenticated requires a bearer token, or an X-Api-Key header, of an identity that RBAC lets get Functions in the namespace: 401 without a valid one, 403 when it may not; while server.auth.edge is off, every caller gets 401. open lets anonymous callers in. oidc signs callers in with the OIDCProvider that provider names, and passes the signed-in user to the code behind it in the X-Funcd-Principal headers. Empty takes the enclosing stance, if any, else the namespace's spec.edgeDefaults.auth.mode, else open. |
 | `provider` | string, a DNS-1123 label | With mode oidc, the OIDCProvider of the namespace that signs callers in; required with oidc and refused with another mode. |
 | `unauthenticated` | string, one of `""`, `redirect`, `401`, `allow` | With mode oidc, what a call that is not signed in gets: redirect, the default, sends a GET or HEAD navigation to the provider with 302 and gives any other call 401; 401 gives every such call 401; allow passes every call, with no principal. Refused with another mode. |
@@ -648,6 +650,17 @@ This page lists the spec and status fields of App and AppRevision, each with its
 | `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
 | `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
 
+### `App.spec.oidcClients[]`
+
+| Field | Type and limits | Description |
+| --- | --- | --- |
+| `credentialSecretName` | string, a DNS-1123 label | The Secret funcd writes the client to, as the provider's registration does; unset, the client's name. |
+| `displayName` | string, 0 to 100 characters | The name the provider shows for the client, sent as client_name; unset, funcd &lt;namespace&gt; &lt;name&gt;. |
+| `name` | string, a DNS-1123 label | The object's name. It takes the namespace and resource group of the resource that declares it. |
+| `provider` | string, a DNS-1123 label | The OIDCProvider of the namespace at which funcd registers the client. |
+| `ref` | string, a DNS-1123 label | The name of an existing object of this kind in the namespace of the resource that declares it. A ref entry sets no other field. |
+| `rotate` | integer, at least 0 | Raise it above status.observedRotate to rotate the client's secret. |
+
 ### `App.spec.requires[]`
 
 | Field | Type and limits | Description |
@@ -988,7 +1001,7 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
-| `children` | array of [`App.status.children[]`](#appstatuschildren) | One line per entry of configMaps, kv, buckets, sql, addons, functions, jobs, workflows, eventSources, sensors, routes, sites, lakes and backupSchedules, ref entries included, in that order, which is the order funcd writes them; an addons line names the add-on's kind. Then one Pruning line per dropped object not deleted yet. |
+| `children` | array of [`App.status.children[]`](#appstatuschildren) | One line per entry of configMaps, kv, buckets, sql, oidcClients, addons, functions, jobs, workflows, eventSources, sensors, routes, sites, lakes and backupSchedules, ref entries included, in that order, which is the order funcd writes them; an addons line names the add-on's kind. Then one Pruning line per dropped object not deleted yet. |
 | `conditions` | array of [Condition](../../common-definitions.md#condition) | The conditions that explain the phase. |
 | `currentRevision` | string, a DNS-1123 label | The AppRevision whose rollout last completed, empty until one has. After a failed rollout the parts keep the newer spec, so it names the last complete rollout, not what runs. |
 | `lagEndedAt` | string, an RFC3339 UTC timestamp with exactly 3 fractional digits (2026-10-07T20:03:35.965Z) | When a part last stopped being Lagging while the latest revision was rolling out. The rollout's deadline counts from it too, so a part written once its wait ends has a full app.upgradeTimeout to turn Ready. |

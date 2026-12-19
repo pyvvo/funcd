@@ -7,6 +7,7 @@
     "rolesassignment",
     "policy",
     "oidcprovider",
+    "oidcclient",
     "route",
     "egresspolicy"
   ]
