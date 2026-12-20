@@ -1,6 +1,6 @@
 module github.com/pyvvo/funcd
 
-go 1.26.10
+go 1.27.0
 
 tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
@@ -10,11 +10,11 @@ require (
 	fortio.org/log v1.18.3
 	github.com/BurntSushi/toml v1.6.0
 	github.com/Masterminds/semver/v3 v3.5.0
-	github.com/aws/aws-sdk-go-v2 v1.50.0
-	github.com/aws/aws-sdk-go-v2/config v1.34.0
-	github.com/aws/aws-sdk-go-v2/credentials v1.22.0
-	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.0
-	github.com/aws/smithy-go v1.30.1
+	github.com/aws/aws-sdk-go-v2 v1.51.1
+	github.com/aws/aws-sdk-go-v2/config v1.34.2
+	github.com/aws/aws-sdk-go-v2/credentials v1.22.2
+	github.com/aws/aws-sdk-go-v2/service/s3 v1.119.2
+	github.com/aws/smithy-go v1.31.2
 	github.com/caarlos0/env/v11 v11.4.2
 	github.com/caddyserver/certmagic v0.25.6
 	github.com/cedar-policy/cedar-go v1.9.4
@@ -30,7 +30,7 @@ require (
 	github.com/danielgtaylor/huma/v2 v2.41.0
 	github.com/dgraph-io/badger/v4 v4.9.6
 	github.com/distribution/reference v0.6.0
-	github.com/dlclark/regexp2/v2 v2.14.0
+	github.com/dlclark/regexp2/v2 v2.15.0
 	github.com/dop251/goja v0.0.0-20260701091749-b07b74453ea9
 	github.com/dustin/go-humanize v1.1.0
 	github.com/go-chi/chi/v5 v5.5.0
@@ -41,13 +41,13 @@ require (
 	github.com/mattn/go-isatty v0.0.24
 	github.com/miekg/dns v1.1.74
 	github.com/moby/sys/mountinfo v0.8.0
-	github.com/nats-io/nats-server/v2 v2.15.3
+	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.56.0
 	github.com/oklog/ulid/v2 v2.1.2
 	github.com/opencontainers/go-digest v1.0.0
 	github.com/opencontainers/image-spec v1.1.1
 	github.com/opencontainers/runtime-spec v1.3.0
-	github.com/parquet-go/parquet-go v0.33.1
+	github.com/parquet-go/parquet-go v0.34.0
 	github.com/pyvvo/funcd-addons v0.10.0
 	github.com/pyvvo/funcd-functions v0.31.1
 	github.com/pyvvo/funcd-python v0.31.0
@@ -136,20 +136,20 @@ require (
 	github.com/apache/arrow-go/v18 v18.9.0 // indirect
 	github.com/ashanbrown/forbidigo/v2 v2.3.1 // indirect
 	github.com/ashanbrown/makezero/v2 v2.2.1 // indirect
-	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.7.31 // indirect
-	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.14 // indirect
+	github.com/aws/aws-sdk-go-v2/aws/protocol/eventstream v1.8.1 // indirect
+	github.com/aws/aws-sdk-go-v2/feature/ec2/imds v1.20.16 // indirect
 	github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager v0.5.14 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.17 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.17 // indirect
-	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.17 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.29 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.18 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.17 // indirect
-	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.17 // indirect
-	github.com/aws/aws-sdk-go-v2/service/signin v1.16.0 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sso v1.41.0 // indirect
-	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.0 // indirect
-	github.com/aws/aws-sdk-go-v2/service/sts v1.57.0 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/configsources v1.5.19 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.19 // indirect
+	github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.19 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.31 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.20 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.19 // indirect
+	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.1 // indirect
+	github.com/aws/aws-sdk-go-v2/service/signin v1.16.2 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sso v1.41.2 // indirect
+	github.com/aws/aws-sdk-go-v2/service/ssooidc v1.46.2 // indirect
+	github.com/aws/aws-sdk-go-v2/service/sts v1.57.2 // indirect
 	github.com/aymanbagabas/go-osc52/v2 v2.0.1 // indirect
 	github.com/beorn7/perks v1.0.1 // indirect
 	github.com/bkielbasa/cyclop v1.2.3 // indirect
@@ -269,7 +269,7 @@ require (
 	github.com/karamaru-alpha/copyloopvar v1.2.2 // indirect
 	github.com/kisielk/errcheck v1.30.0 // indirect
 	github.com/kkHAIKE/contextcheck v1.1.6 // indirect
-	github.com/klauspost/compress v1.20.5 // indirect
+	github.com/klauspost/compress v1.21.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.4.2 // indirect
 	github.com/kortschak/goroutine v1.1.3 // indirect
 	github.com/kulti/thelper v0.7.1 // indirect
@@ -316,8 +316,8 @@ require (
 	github.com/muesli/termenv v0.16.0 // indirect
 	github.com/munnerz/goautoneg v0.0.0-20191010083416-a7dc8b61c822 // indirect
 	github.com/nakabonne/nestif v0.3.1 // indirect
-	github.com/nats-io/jwt/v2 v2.8.3 // indirect
-	github.com/nats-io/nkeys v0.4.17 // indirect
+	github.com/nats-io/jwt/v2 v2.9.1 // indirect
+	github.com/nats-io/nkeys v0.5.1 // indirect
 	github.com/nats-io/nuid v1.0.1 // indirect
 	github.com/nishanths/exhaustive v0.18.0 // indirect
 	github.com/nishanths/predeclared v0.4.0 // indirect
