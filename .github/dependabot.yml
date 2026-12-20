@@ -33,10 +33,13 @@ updates:
     schedule:
       interval: weekly
     # botocore requires python-dateutil <3.0.0, and the images install with --no-deps, so no step would catch a 3.x pin.
+    # The duckdb wheel's version names the image's extension pins and the Lake engine's (ADR-0263): they move together,
+    # by hand, and TestDuckDBImagePinsOneRelease refuses one that moves alone.
     ignore:
       - dependency-name: python-dateutil
         update-types:
           - version-update:semver-major
+      - dependency-name: duckdb
     groups:
       pip:
         patterns:
