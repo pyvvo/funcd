@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.58.0](https://github.com/pyvvo/funcd/compare/v0.57.1...v0.58.0) (2026-12-20)
+
+
+### Features
+
+* **addons:** a settings kind names an OIDCClient, and each call sends its client ID ([7be573b](https://github.com/pyvvo/funcd/commit/7be573bfbf17a870ff3f0ebda002070051415e4c))
+* **edge:** an App asks the edge for a fresh sign-in at the provider (ADR-0378) ([7be573b](https://github.com/pyvvo/funcd/commit/7be573bfbf17a870ff3f0ebda002070051415e4c))
+* **edge:** back-channel logout ends the edge's sessions (ADR-0377) ([7be573b](https://github.com/pyvvo/funcd/commit/7be573bfbf17a870ff3f0ebda002070051415e4c))
+
+
+### Bug Fixes
+
+* **images:** build the duckdb runtime image from the DuckDB 2.0.0 wheel its extension pins name ([7be573b](https://github.com/pyvvo/funcd/commit/7be573bfbf17a870ff3f0ebda002070051415e4c))
+
 ## [0.57.1](https://github.com/pyvvo/funcd/compare/v0.57.0...v0.57.1) (2026-12-20)
 
 
