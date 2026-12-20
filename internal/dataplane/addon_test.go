@@ -88,3 +88,47 @@ func TestAddonEngineGetsOnlyTheCallersAddress(t *testing.T) {
 		require.Empty(t, seen.Get(name), name)
 	}
 }
+
+// TestIssue1636_EdgeKeepsTrailingSlash: an engine that, like rauthy, sends /auth/v1 to /auth/v1/ is reached at
+// /auth/v1/ through the edge, so the browser does not loop; the slash is kept after the checks, never added.
+func TestIssue1636_EdgeKeepsTrailingSlash(t *testing.T) {
+	t.Parallel()
+	var mu sync.Mutex
+	var got []string
+	engine := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		got = append(got, r.URL.Path)
+		mu.Unlock()
+		if r.URL.Path == "/auth/v1" {
+			http.Redirect(w, r, "/auth/v1/", http.StatusMovedPermanently)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(engine.Close)
+	rtr := router.New()
+	require.NoError(t, rtr.Program(context.Background(), []router.Entry{{
+		Namespace: "default", Host: "login.example.com", Auth: v1.AuthOpen,
+		Rules: []router.CompiledRule{{Path: "/auth/v1", Upstream: engine.URL, KeepPath: true,
+			PrivatePaths: []string{"/auth/v1/clients_dyn"}}},
+	}}, nil))
+	st := store.New(memory.New())
+	act, err := activator.New(activator.Deps{Store: st, Endpoints: fakeEndpoints{upstream: "http://unused"}, Scaler: noScaler{}})
+	require.NoError(t, err)
+	h := dataplane.Handler(st, act, rtr, "", nil, nil, nil, 0, nil)
+
+	call := func(target string) int {
+		req := httptest.NewRequest(http.MethodGet, target, nil)
+		req.Host = "login.example.com"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+	require.Equal(t, http.StatusOK, call("/auth/v1/"))
+	require.Equal(t, http.StatusMovedPermanently, call("/auth/v1"))
+	require.Equal(t, http.StatusOK, call("/auth/v1//oidc/logout/"))
+	require.Equal(t, http.StatusNotFound, call("/auth/v1/clients_dyn/"))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Equal(t, []string{"/auth/v1/", "/auth/v1", "/auth/v1/oidc/logout/"}, got)
+}
