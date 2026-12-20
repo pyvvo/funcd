@@ -2,7 +2,7 @@
 # entrypoint funcd-rqlite, on distroless static, as uid 65532. The version and commit come from rqlite.pin, passed by
 # `just build-runtime-images`; the entrypoint is built on the host and passed as the build context `entry`. Every
 # base is pinned by the digest of its multi-arch index; rqlite's Go modules are checked against its go.sum.
-FROM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS rqlite
+FROM golang:1.27.5-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS rqlite
 ARG RQLITE_VERSION
 ARG RQLITE_COMMIT
 ARG SOURCE_DATE_EPOCH
