@@ -1,6 +1,8 @@
 # ADR-0353: The edge serves a workload only its own namespace's hosts
 
 - **Status**: Implemented (2026-11-24), review passed in its second round with no finding open ([report](../reviews/adr-0353-implementation-claude-opus-5-5-2.md)); Reviewing (2026-11-24, implemented); Accepted (2026-11-24), on the decider's delegation ("accept after a clean judge"), after two independent judge rounds; round 2's Majors on ADR-0353 resolved as the judge recommended, by leaving the egress indexes' writer to a later ADR
+- **Superseded in part by**: [ADR-0377](0377-the-edge-ends-a-session-the-provider-signs-out.md) (2026-12-20) — Decision 4 (under `/.auth/`, a
+  back-channel logout resolves to the providers of the caller's namespace)
 - **Date**: 2026-11-24
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, network, security, add-ons, hosts, egress
