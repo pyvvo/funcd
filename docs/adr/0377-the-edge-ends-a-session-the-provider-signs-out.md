@@ -1,6 +1,8 @@
 # ADR-0377: The edge ends a session that the provider signs out (Back-Channel Logout)
 
-- **Status**: Reviewing (2026-12-20, implemented); Accepted (2026-12-20), by the decider after the brief, with its three choices as proposed: fail closed
+- **Status**: Implemented (2026-12-20), review passed with no finding, and its lane case passed on containerd
+  (`addon-rauthy-backchannel` in pyvvo/funcd-addons; [report](../reviews/adr-0377-implementation-claude-opus-5-5.md));
+  Reviewing (2026-12-20, implemented); Accepted (2026-12-20), by the decider after the brief, with its three choices as proposed: fail closed
   while a read-back fails, records kept 24 h, and egress on for an add-on provider on containerd; not judged by an
   independent judge, at the decider's word of no subagent; Proposed (2026-12-20)
 - **Date**: 2026-12-20

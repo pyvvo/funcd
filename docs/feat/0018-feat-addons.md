@@ -41,8 +41,8 @@ F262 builds on F261.
 | F262 | **Sign-in clients registered by funcd**: funcd registers and updates the edge's client at a provider that allows it, registers it again when the provider loses it, and keeps its secret, so no client is created by hand | F261 | [ADR-0336](../adr/0336-funcd-registers-the-edges-sign-in-client.md) | implemented |
 | F280 | **Session keys funcd generates**: an OIDCProvider with no session key gets one that funcd generates and keeps, so no key is made by hand | F261 | [ADR-0375](../adr/0375-funcd-generates-an-oidcproviders-session-key-when-none-is-set.md) | implemented |
 | F281 | **Sign-in clients an App declares**: an App declares its own sign-in client under the namespace's provider, shown under the App's name and named by its Routes, and removes it when the App goes | F262 | [ADR-0376](../adr/0376-an-app-declares-its-own-sign-in-client.md) | implemented |
-| F282 | **Back-channel logout**: when a user signs out at the provider, in another App, on its own page or by an admin, the edge ends that user's sessions too, and a restart keeps what it was told | F281 | [ADR-0377](../adr/0377-the-edge-ends-a-session-the-provider-signs-out.md) | reviewing |
-| F283 | **A fresh sign-in**: an App sends a signed-in person through a real authentication at the provider again, so the session's ID token carries a recent `auth_time`, without signing them out anywhere | F261 | [ADR-0378](../adr/0378-an-app-asks-the-edge-for-a-fresh-sign-in.md) | reviewing |
+| F282 | **Back-channel logout**: when a user signs out at the provider, in another App, on its own page or by an admin, the edge ends that user's sessions too, and a restart keeps what it was told | F281 | [ADR-0377](../adr/0377-the-edge-ends-a-session-the-provider-signs-out.md) | implemented |
+| F283 | **A fresh sign-in**: an App sends a signed-in person through a real authentication at the provider again, so the session's ID token carries a recent `auth_time`, without signing them out anywhere | F261 | [ADR-0378](../adr/0378-an-app-asks-the-edge-for-a-fresh-sign-in.md) | implemented |
 
 ## How it lands on funcd (high level)
 
