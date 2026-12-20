@@ -72,6 +72,17 @@ func newHarness(t *testing.T, o harnessOptions) *harness {
 		https: !o.plainApp, stances: map[string]router.OIDCAuth{}}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		Strip(r.Header)
+		if r.URL.Path == LoginPath {
+			// As the data plane does: the stance of the return path's host (ADR-0378 Decision 1).
+			h.mu.Lock()
+			a, ok := h.stances[host(r)]
+			h.mu.Unlock()
+			if !ok {
+				a = router.OIDCAuth{Provider: sso}
+			}
+			h.gate.FreshSignIn(w, r, staging, a, ReturnPath(r.URL.Query().Get("return")))
+			return
+		}
 		if v1.UnderAuthPath(r.URL.Path) {
 			h.gate.Auth(w, r)
 			return

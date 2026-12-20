@@ -21,15 +21,16 @@ import (
 type Caller int
 
 const (
-	External      Caller = iota + 1 // the data-plane listener, by name or through a Route
-	FnToFn                          // a Function's own call (ADR-0064)
-	WorkflowStep                    // a workflow step (ADR-0094)
-	SensorAction                    // a Sensor's function action (ADR-0108)
-	AppHook                         // an App's lifecycle hook (ADR-0214)
-	AddonSettings                   // a settings kind's Function, called from its target's pass (ADR-0341)
-	JobRun                          // a JobRun's one call to its worker (ADR-0347)
-	JobPreview                      // a JobRun's preview call, before its approval (ADR-0348)
-	AddonObjects                    // an engineless kind's Function, called with one group's list (ADR-0345)
+	External          Caller = iota + 1 // the data-plane listener, by name or through a Route
+	FnToFn                              // a Function's own call (ADR-0064)
+	WorkflowStep                        // a workflow step (ADR-0094)
+	SensorAction                        // a Sensor's function action (ADR-0108)
+	AppHook                             // an App's lifecycle hook (ADR-0214)
+	AddonSettings                       // a settings kind's Function, called from its target's pass (ADR-0341)
+	JobRun                              // a JobRun's one call to its worker (ADR-0347)
+	JobPreview                          // a JobRun's preview call, before its approval (ADR-0348)
+	AddonObjects                        // an engineless kind's Function, called with one group's list (ADR-0345)
+	SignInRevocations                   // an OIDCProvider's revocations Function, keeping and reading back logouts (ADR-0377)
 )
 
 // String names the caller in logs and test failures.
@@ -53,6 +54,8 @@ func (c Caller) String() string {
 		return "JobPreview"
 	case AddonObjects:
 		return "AddonObjects"
+	case SignInRevocations:
+		return "SignInRevocations"
 	}
 	return "Caller(?)"
 }

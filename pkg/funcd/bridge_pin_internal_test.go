@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -98,11 +99,12 @@ type edgeCall struct {
 	method, target string
 	cookies        []*http.Cookie
 	headers        map[string]string
+	body           string // a form, posted with method
 }
 
 func (c edgeCall) send(t *testing.T, p *Platform) (*http.Response, string) {
 	t.Helper()
-	req := httptest.NewRequest(cmp.Or(c.method, http.MethodGet), "http://"+c.host+c.target, nil)
+	req := httptest.NewRequest(cmp.Or(c.method, http.MethodGet), "http://"+c.host+c.target, strings.NewReader(c.body))
 	req.Host, req.RemoteAddr = c.host, c.src+":40000"
 	if c.ns != "" {
 		req.Header.Set("X-Funcd-Namespace", c.ns)
@@ -356,4 +358,65 @@ func TestScenarioGatewayNeverDialsTheEdge(t *testing.T) {
 	dec, rec, err := p.exec.gatewayDeps.Decide(context.Background(), worker, netip.AddrPortFrom(node, port+1), "")
 	require.NoError(t, err)
 	require.True(t, dec.Allowed, "the cidrs rule permits the node at another port: %s", rec.Reason)
+}
+
+// scenario: bcl-engine-pinned (ADR-0377 Decision 3) — the engine of team posting a logout token of other's provider to the
+// edge on the bridge address gets 403; the same token from the provider, on a public listener, is taken.
+func TestScenarioBackChannelLogoutPinned(t *testing.T) {
+	t.Parallel()
+	idp := oidcprovider.New(t, oidcprovider.Options{BackchannelLogout: true})
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	session := &v1.Secret{TypeMeta: tmeta(v1.KindSecret)}
+	session.Name, session.Namespace, session.ResourceGroup = "sso-session", "other", "rg1"
+	session.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{"SESSION_KEY": key}}
+	creds := &v1.Secret{TypeMeta: tmeta(v1.KindSecret)}
+	creds.Name, creds.Namespace, creds.ResourceGroup = "sso-client", "other", "rg1"
+	creds.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{"CLIENT_ID": []byte("app"), "CLIENT_SECRET": []byte("s3cret")}}
+	sso := &v1.OIDCProvider{TypeMeta: tmeta(v1.KindOIDCProvider)}
+	sso.Name, sso.Namespace, sso.ResourceGroup = "sso", "other", "rg1"
+	sso.Spec = v1.OIDCProviderSpec{Issuer: idp.Issuer(), SessionSecret: "sso-session", Client: v1.OIDCProviderClient{CredentialsSecret: "sso-client"}}
+	p := bridgePlatform(t, append(sites(), session, creds, sso), WithOIDCBackChannel(idp.Transport()))
+	form := url.Values{"logout_token": {idp.LogoutToken(oidcprovider.RS256, idp.LogoutClaims("app"))}}.Encode()
+	post := map[string]string{"Content-Type": "application/x-www-form-urlencoded"}
+
+	pinned := bridgeCall(teamEngine, "app.example.com", "/.auth/backchannel-logout", "")
+	pinned.method, pinned.body, pinned.headers = http.MethodPost, form, post
+	res, detail := pinned.send(t, p)
+	refused(t, res, detail, "a logout token of other's provider from team's engine")
+
+	visitor := publicCall("app.example.com", "/.auth/backchannel-logout", "")
+	visitor.method, visitor.body, visitor.headers = http.MethodPost, form, post
+	res, detail = visitor.send(t, p)
+	require.Equal(t, http.StatusOK, res.StatusCode, detail)
+}
+
+// ADR-0378 Decision 1 under ADR-0353 Decision 4: the engine of team asking for a fresh sign-in on a path whose stance is
+// other's gets 403, and nobody is sent to the provider; a visitor is sent there.
+func TestFreshSignInPinned(t *testing.T) {
+	t.Parallel()
+	idp := oidcprovider.New(t, oidcprovider.Options{})
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	session := &v1.Secret{TypeMeta: tmeta(v1.KindSecret)}
+	session.Name, session.Namespace, session.ResourceGroup = "sso-session", "other", "rg1"
+	session.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{"SESSION_KEY": key}}
+	creds := &v1.Secret{TypeMeta: tmeta(v1.KindSecret)}
+	creds.Name, creds.Namespace, creds.ResourceGroup = "sso-client", "other", "rg1"
+	creds.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{"CLIENT_ID": []byte("app"), "CLIENT_SECRET": []byte("s3cret")}}
+	sso := &v1.OIDCProvider{TypeMeta: tmeta(v1.KindOIDCProvider)}
+	sso.Name, sso.Namespace, sso.ResourceGroup = "sso", "other", "rg1"
+	sso.Spec = v1.OIDCProviderSpec{Issuer: idp.Issuer(), SessionSecret: "sso-session", Client: v1.OIDCProviderClient{CredentialsSecret: "sso-client"}}
+	app := page("other", "app", "app.example.com", "/")
+	app.Spec.Auth = &v1.RouteAuth{Mode: v1.AuthOIDC, Provider: "sso"}
+	p := bridgePlatform(t, append(sites(), session, creds, sso, app), WithOIDCBackChannel(idp.Transport()))
+
+	pinned := bridgeCall(teamEngine, "app.example.com", "/.auth/login?return=/", "")
+	res, detail := pinned.send(t, p)
+	refused(t, res, detail, "a fresh sign-in on other's stance from team's engine")
+
+	visitor := publicCall("app.example.com", "/.auth/login?return=/", "")
+	res, detail = visitor.send(t, p)
+	require.Equal(t, http.StatusFound, res.StatusCode, detail)
+	require.Contains(t, res.Header.Get("Location"), "prompt=login")
 }

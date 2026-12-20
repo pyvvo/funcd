@@ -75,6 +75,7 @@ status keeps its last one until the pass ends. An in-place Restore's two engine 
 | `imageReadTimeout` | 10s | `internal/services/addon/functions.go` |
 | `DefaultSettingsTimeout` | 30s | `internal/services/addon/settings.go` |
 | `maxSettingsBackoff` | 5m | `internal/services/addon/settings.go` |
+| `refPoll` | 5s | `internal/services/addon/settings.go` |
 
 </details>
 <!-- end of generated values -->

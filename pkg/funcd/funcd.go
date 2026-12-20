@@ -1317,7 +1317,11 @@ func (p *Platform) buildControlPlane() error {
 	// WriteStall → Recover → RequestID → client address (ADR-0354) → observ → limit → shape → dataplane.Handler.
 	dpOpts := []dataplane.Option{dataplane.WithCallGate(c.callGate()), dataplane.WithChain(callChain),
 		dataplane.WithOIDC(oidc.New(oidc.Deps{Store: c.store, CallbackURL: p.callbacks().URL, HTTPS: p.callbacks().HTTPS(),
-			BackChannel: c.oidcBackChannel, Addons: storedAddons{c.store}, Logger: p.logger}))}
+			BackChannel: c.oidcBackChannel, Addons: storedAddons{c.store}, Logger: p.logger,
+			// ADR-0377: a provider's revocations Function, called through an invoker of the hooks' kind.
+			Revocations: signInRevocations{inv: &sensor.HTTPInvoker{Endpoints: fnReconciler.Endpoints(), Waker: act,
+				Protocol: protocolOf(c.store), Client: workerClient(calls, 0), Chain: callChain, Caller: invoke.SignInRevocations},
+				store: c.store, timeout: c.invokeDefaultTimeout}}))}
 	if bridge, ok := p.bridgeEdge(); ok { // ADR-0353: a caller on the bridge address gets only its namespace
 		dpOpts = append(dpOpts, dataplane.WithBridgeCallers(bridge, p.exec.egressSources))
 	}
@@ -1370,7 +1374,7 @@ func (p *Platform) registerSignIn(ctrl *controller.Controller, fns *function.Rec
 	c := p.cfg
 	rec := oidc.NewReconciler(oidc.ReconcilerDeps{Store: c.store, CallbackURL: p.callbacks().URL,
 		Client: oidc.BackChannelClient(c.oidcBackChannel), Held: c.nsGate(), SupervisionPeriod: c.pacing.SupervisionPeriod,
-		BaseDomain: c.baseDomain, Addons: storedAddons{c.store}, Logger: p.logger})
+		BaseDomain: c.baseDomain, Addons: storedAddons{c.store}, EngineEdge: p.engineEdge, Logger: p.logger})
 	ctrl.Register(v1.KindOIDCProvider.GVK(), rec)
 	ctrl.Register(v1.KindOIDCClient.GVK(), rec)
 	for _, k := range []v1.Kind{v1.KindRoute, v1.KindFunction, v1.KindSite, v1.KindNamespace, v1.KindSecret, v1.KindAddonObject} {

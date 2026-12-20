@@ -118,6 +118,9 @@ settings:
   - each `rules` entry is a `${{ }}` condition over `object`, `oldObject` on a replace, and `others`, the namespace's
     other objects of the kind, of which a rule can read the length. Only a kind with an `image` takes rules, since its
     contract types what they read.
+- `refs` lists fields directly under `spec.config` that name an `OIDCClient` of the object's namespace, each as
+  `field: spec.config.client` and `kind: OIDCClient`. funcd sends that client's ID with the object, so the Function
+  can reach the client that funcd registered for an App, whose host the App's template does not know.
 
 A settings object takes no `bindings`, `ingress`, `resources` or `deletion`. Settings objects count toward
 `addons.maxSettingsPerNamespace`, 200 by default, and not toward the engines' `addons.maxObjectsPerNamespace`.
@@ -133,7 +136,9 @@ may name its own Function for a kind in `spec.functions`, in place of either.
 
 funcd calls the Function with each target's full list, as a CloudEvent of type `funcd.addon.settings` whose data holds
 `kind`, `cause` (`start`, `change`, `retry` or `resync`), `target` (its `kind`, its `name` and the `alias` that binds
-it) and `objects` (each one's `name`, `uid`, `generation` and `config`). The Function applies the whole list through
+it) and `objects` (each one's `name`, `uid`, `generation` and `config`, and for a kind with `refs`, `refs` such as
+`{"client": {"clientId": "..."}}`, left out while the named client is missing or holds no client ID, which funcd checks
+again every 5 seconds). The Function applies the whole list through
 `ctx.addon.fetch`, idempotently, and answers `{"results": [...]}`, each result an object's `name`, `ok`, and a `reason`
 and a `message` when it is not ok, in at most 1 MiB. A call past `addons.settingsTimeout`, 30 seconds by default,
 fails, and funcd calls again after a backoff. For an empty list, the Function puts the engine's default back, and

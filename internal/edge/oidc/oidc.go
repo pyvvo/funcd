@@ -5,7 +5,8 @@
 // The Gate answers a call on an oidc stance: a session cookie or, with spec.audiences, a Bearer token of the provider
 // signs it in with the four principal headers set; a call that is not signed in is redirected to the provider, refused
 // 401 or allowed. It keeps no session on the server: the state and session cookies are sealed with the provider's
-// SESSION_KEY, and it caches only the provider's discovery and signing keys.
+// SESSION_KEY, and it caches only the provider's discovery and signing keys, and in memory the sessions a provider
+// signed out through Back-Channel Logout, which a revocations Function keeps across restarts (ADR-0377, F282).
 package oidc
 
 import (
@@ -20,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,10 +52,19 @@ func Strip(h http.Header) {
 	}
 }
 
-// funcd's paths under /.auth/ (ADR-0335 Decision 3).
+// funcd's paths under /.auth/ (ADR-0335 Decision 3, ADR-0378 Decision 1).
 const (
 	callbackPath = v1.AuthPath + "/callback"
 	logoutPath   = v1.AuthPath + "/logout"
+	// LoginPath is the fresh sign-in, whose stance the data plane resolves from its return path (ADR-0378).
+	LoginPath = v1.AuthPath + "/login"
+)
+
+// A fresh sign-in's max_age is at most maxFreshSignInAge, and the callback takes an auth_time up to authTimeSkew older
+// than max_age allows, for the provider's clock (ADR-0378 Decisions 2 and 3).
+const (
+	maxFreshSignInAge = 24 * time.Hour
+	authTimeSkew      = time.Minute
 )
 
 // The cookies (ADR-0335 Decision 5): <kind>.<namespace>.<provider>, under https with the __Host- prefix. The state
@@ -73,13 +84,15 @@ const (
 // scopes are what the sign-in asks the provider for (ADR-0335 Decision 4).
 func scopes() []string { return []string{oidc.ScopeOpenID, "profile", "email"} }
 
-// Deps configures the Gate (ADR-0335 Contracts); Addons reaches an add-on object's engine address, nil meaning none.
+// Deps configures the Gate (ADR-0335 Contracts); Addons reaches an add-on object's engine address, nil meaning none, and
+// Revocations calls a provider's revocations Function, nil meaning none can be (ADR-0377 Decision 6).
 type Deps struct {
 	Store       store.Store              // OIDCProviders and their Secrets
 	CallbackURL func(host string) string // Decision 9
 	HTTPS       bool                     // Decision 9: Secure __Host- cookies
 	BackChannel http.RoundTripper        // nil: Decision 7's
 	Addons      Addons                   // the add-on objects a provider's spec.addon names (ADR-0332)
+	Revocations FunctionCaller           // a provider's spec.revocationsFunction (ADR-0377)
 	Logger      *slog.Logger
 }
 
@@ -92,6 +105,8 @@ type Gate struct {
 	back     backChannel
 	log      *slog.Logger
 	clock    clock.Clock
+
+	revocations *revocations
 
 	mu     sync.Mutex
 	views  map[providerKey]*view
@@ -124,6 +139,8 @@ type view struct {
 	oidcClient v1.ObjectName
 	clientID   string
 	secret     string
+	// revocationsFn is the provider's spec.revocationsFunction (ADR-0377 Decision 6).
+	revocationsFn v1.ObjectName
 }
 
 func (v *view) signer() signer { return signer{v.providerKey, v.oidcClient} }
@@ -144,6 +161,11 @@ func New(d Deps) *Gate {
 	if g.addons == nil {
 		g.addons = noAddons{}
 	}
+	var kept RevocationStore
+	if d.Revocations != nil {
+		kept = functionStore{store: d.Store, caller: d.Revocations}
+	}
+	g.revocations = newRevocations(kept)
 	if g.log == nil {
 		g.log = slog.Default()
 	}
@@ -165,12 +187,19 @@ func (g *Gate) Serve(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName
 		return false
 	}
 	if claims, idToken, ok := g.session(r, v); ok {
-		if !safeMethod(r.Method) && !sameOrigin(r, g.scheme()) {
-			fault.WriteProblem(w, fault.Forbiddenf(op, "a %s with a session must come from the host's own origin", r.Method))
+		revoked, err := g.revoked(ctx, v, claims)
+		if err != nil {
+			g.unavailable(ctx, w, v.signer(), err)
 			return false
 		}
-		signIn(r, a.Provider, claims, idToken)
-		return true
+		if !revoked {
+			if !safeMethod(r.Method) && !sameOrigin(r, g.scheme()) {
+				fault.WriteProblem(w, fault.Forbiddenf(op, "a %s with a session must come from the host's own origin", r.Method))
+				return false
+			}
+			signIn(r, a.Provider, claims, idToken)
+			return true
+		}
 	}
 	if token, ok := bearer(r); ok && len(v.audiences) > 0 {
 		claims, err := g.verifyBearer(ctx, v, token)
@@ -197,13 +226,16 @@ func (g *Gate) Serve(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName
 	return false
 }
 
-// Auth answers a path under /.auth/, on any host: the callback, the logout, else 404.
+// Auth answers a path under /.auth/, on any host: the callback, the logout, the back-channel logout (ADR-0377), else
+// 404.
 func (g *Gate) Auth(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case callbackPath:
 		g.signInCallback(w, r)
 	case logoutPath:
 		g.logout(w, r)
+	case backchannelLogoutPath:
+		g.backchannelLogout(w, r)
 	default:
 		fault.WriteProblem(w, fault.NotFoundf(op, "no route for %q", r.URL.Path))
 	}
@@ -253,7 +285,8 @@ func (g *Gate) load(ctx context.Context, ns v1.NamespaceName, name, client v1.Ob
 	cached := g.views[k]
 	g.mu.Unlock()
 	v := &view{providerKey: k, stamp: st, issuer: s.provider.Spec.Issuer, audiences: s.provider.Spec.Audiences,
-		address: address, client: g.back.client(address), sessionKey: key, oidcClient: client, clientID: id, secret: secret}
+		address: address, client: g.back.client(address), sessionKey: key, oidcClient: client, clientID: id, secret: secret,
+		revocationsFn: s.provider.Spec.RevocationsFunction}
 	if cached != nil && cached.stamp == st {
 		v.disc, v.keys = cached.disc, cached.keys
 	} else {
@@ -385,13 +418,15 @@ type sessionData struct {
 	IDToken string `json:"idToken"`
 }
 
-// stateData is the state cookie's sealed JSON: the sign-in's state, nonce and PKCE verifier, and the first path.
+// stateData is the state cookie's sealed JSON: the sign-in's state, nonce and PKCE verifier, the first path, and a fresh
+// sign-in's max_age (ADR-0378 Decision 2).
 type stateData struct {
 	State    string `json:"state"`
 	Nonce    string `json:"nonce"`
 	Verifier string `json:"verifier"`
 	Path     string `json:"path"`
 	Expires  int64  `json:"exp"`
+	MaxAge   *int64 `json:"maxAge,omitempty"`
 }
 
 // session is the call's session of the provider: the ID token's claims and the token, when the cookie opens and the
@@ -402,6 +437,22 @@ func (g *Gate) session(r *http.Request, v *view) (json.RawMessage, string, bool)
 		return nil, "", false
 	}
 	return payload, token, true
+}
+
+// revoked reports whether the session's ID token names a session its provider signed out, its sid or its subject before
+// a cutoff, after the provider's kept records are read back (ADR-0377 Decisions 4 and 7); an error is a read-back that
+// failed, which the call answers 503.
+func (g *Gate) revoked(ctx context.Context, v *view, payload json.RawMessage) (bool, error) {
+	if err := g.revocations.ready(ctx, v.providerKey, v.revocationsFn, g.clock.Now); err != nil {
+		return false, err
+	}
+	var c struct {
+		SID      string  `json:"sid"`
+		Subject  string  `json:"sub"`
+		IssuedAt float64 `json:"iat"`
+	}
+	_ = json.Unmarshal(payload, &c)
+	return g.revocations.revoked(v.providerKey, c.SID, c.Subject, unixTime(c.IssuedAt), g.clock.Now()), nil
 }
 
 // sealedSession is the call's session cookie of the provider when it opens and its ID token names the provider's
@@ -620,8 +671,55 @@ func (g *Gate) oauth2Config(v *view, callback string) (*oauth2.Config, error) {
 // redirect sends a navigation to the provider with a new state cookie: the state, the nonce, the PKCE verifier and
 // the first path (ADR-0335 Decision 4).
 func (g *Gate) redirect(w http.ResponseWriter, r *http.Request, v *view) {
-	st := stateData{State: random(), Nonce: random(), Verifier: oauth2.GenerateVerifier(), Path: r.URL.RequestURI(),
-		Expires: g.clock.Now().Add(stateTTL).Unix()}
+	g.startSignIn(w, r, v, r.URL.RequestURI(), false, nil)
+}
+
+// FreshSignIn sends the browser to the provider for a fresh authentication with a's provider and client (ADR-0378
+// Decisions 1 and 2): prompt=login, or max_age when the query names one from 0 to 86400, landing on returnTo, a path
+// of the host, after the callback. The session cookie stays until the callback replaces it.
+func (g *Gate) FreshSignIn(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName, a router.OIDCAuth, returnTo string) {
+	ctx := r.Context()
+	maxAge, err := maxAgeOf(r.URL.Query())
+	if err != nil {
+		fault.WriteProblem(w, err)
+		return
+	}
+	v, err := g.load(ctx, ns, a.Provider, a.Client)
+	if err != nil {
+		g.unavailable(ctx, w, signer{providerKey{ns, a.Provider}, a.Client}, err)
+		return
+	}
+	g.startSignIn(w, r, v, returnTo, true, maxAge)
+}
+
+// ReturnPath is where a fresh sign-in lands, as a sign-in returns to its first path: a path of the host, else / (ADR-0378
+// Decision 1).
+func ReturnPath(raw string) string { return firstPath(raw) }
+
+// maxAgeOf is the query's max_age, nil without one; one that is not a whole number of seconds from 0 to 86400 is Invalid.
+func maxAgeOf(q url.Values) (*int64, error) {
+	if !q.Has("max_age") {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(q.Get("max_age"), 10, 64)
+	if limit := int64(maxFreshSignInAge / time.Second); err != nil || n < 0 || n > limit {
+		return nil, fault.Invalidf(op, "max_age must be a whole number of seconds from 0 to %d", limit)
+	}
+	return &n, nil
+}
+
+// startSignIn sends a navigation to the provider with a new state cookie for a sign-in landing on path; a fresh one asks
+// the provider for max_age, else for prompt=login (ADR-0335 Decision 4, ADR-0378 Decision 2).
+func (g *Gate) startSignIn(w http.ResponseWriter, r *http.Request, v *view, path string, fresh bool, maxAge *int64) {
+	st := stateData{State: random(), Nonce: random(), Verifier: oauth2.GenerateVerifier(), Path: path,
+		Expires: g.clock.Now().Add(stateTTL).Unix(), MaxAge: maxAge}
+	params := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(st.Verifier), oauth2.SetAuthURLParam("nonce", st.Nonce)}
+	switch {
+	case maxAge != nil:
+		params = append(params, oauth2.SetAuthURLParam("max_age", strconv.FormatInt(*maxAge, 10)))
+	case fresh:
+		params = append(params, oauth2.SetAuthURLParam("prompt", "login"))
+	}
 	cfg, err := g.oauth2Config(v, g.callback(host(r)))
 	if err != nil {
 		g.unavailable(r.Context(), w, v.signer(), err)
@@ -635,8 +733,7 @@ func (g *Gate) redirect(w http.ResponseWriter, r *http.Request, v *view) {
 		return
 	}
 	http.SetCookie(w, g.cookie(name, value, int(stateTTL/time.Second)))
-	http.Redirect(w, r, cfg.AuthCodeURL(st.State, oauth2.S256ChallengeOption(st.Verifier),
-		oauth2.SetAuthURLParam("nonce", st.Nonce)), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(st.State, params...), http.StatusFound)
 }
 
 func random() string {
@@ -692,6 +789,12 @@ func (g *Gate) signInCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		refuse(fmt.Sprintf("the ID token is not valid: %v", err))
 		return
+	}
+	if st.MaxAge != nil {
+		if err := g.recentAuth(raw, *st.MaxAge); err != nil {
+			refuse(err.Error())
+			return
+		}
 	}
 	plain, _ := json.Marshal(sessionData{IDToken: raw})
 	sessionName := g.cookieName(sessionCookie, v.providerKey)
@@ -865,6 +968,22 @@ func (g *Gate) verifyIDToken(ctx context.Context, v *view, raw, nonce string) (t
 		return time.Time{}, fault.Unauthorizedf(op, "the nonce is not this sign-in's")
 	}
 	return idt.Expiry, nil
+}
+
+// recentAuth checks that the ID token's auth_time lies within maxAge seconds of now, give or take authTimeSkew, as
+// OpenID Connect Core §3.1.2.1 asks of a client that sent max_age (ADR-0378 Decision 3).
+func (g *Gate) recentAuth(raw string, maxAge int64) error {
+	var c struct {
+		AuthTime *float64 `json:"auth_time"`
+	}
+	payload, err := tokenPayload(raw)
+	if err != nil || json.Unmarshal(payload, &c) != nil || c.AuthTime == nil {
+		return errors.New("the ID token carries no auth_time, which max_age asks for")
+	}
+	if g.clock.Now().Sub(unixTime(*c.AuthTime)) > time.Duration(maxAge)*time.Second+authTimeSkew {
+		return fmt.Errorf("the provider's last authentication is older than max_age, %d s", maxAge)
+	}
+	return nil
 }
 
 // firstPath is where a sign-in returns: the path it began at when it starts with / but not //, /\ or /.auth, else /.

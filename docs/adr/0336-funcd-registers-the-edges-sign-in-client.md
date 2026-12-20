@@ -10,6 +10,9 @@
 - **Superseded in part by**: [ADR-0376](0376-an-app-declares-its-own-sign-in-client.md) (2026-12-19) — Decision 2
   (the provider's client keeps the callbacks of the hosts that name no client, and a client's `client_name` is its
   `displayName`) and Decision 3 (a pass also sends the PUT when the read's `client_name` is not the wanted one)
+- **Superseded in part by**: [ADR-0377](0377-the-edge-ends-a-session-the-provider-signs-out.md) (2026-12-20) — Decision 2 (the registration also sends
+  the back-channel logout fields) and Decision 3 (a read whose back-channel logout URI differs from the wanted one
+  triggers the PUT)
 - **Date**: 2026-11-19
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, auth, oidc, secrets

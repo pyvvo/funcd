@@ -152,6 +152,14 @@ type AddonSettings struct {
 	Resync      Duration         `json:"resync,omitempty" doc:"How often funcd sends a target's objects again with no change, from 1s to 24h; unset is 10m."`
 	Function    AddonFunction    `json:"function" doc:"The Function that applies a target's objects: an image, from which funcd creates one Function for each target that an object of the kind names, or an existing Function of the target's namespace. A target may name its own in its spec.functions."`
 	Constraints AddonConstraints `json:"constraints,omitzero" doc:"What an object must keep at admission, beside its schema, which is its Function's contract."`
+	Refs        []AddonRef       `json:"refs,omitempty" doc:"Fields directly under spec.config that name an object of funcd's in the object's namespace. Each call sends what funcd knows of the named object with the object, under refs and the field's name: an OIDCClient's clientId."`
+}
+
+// AddonRef is a field of a settings kind's objects that names an OIDCClient of their namespace, whose client ID each
+// call sends with the object (ADR-0340 Decision 1 and ADR-0341 Decision 2, amended 2026-12-20).
+type AddonRef struct {
+	Field string `json:"field" doc:"The string field directly under spec.config that names the object, such as spec.config.client."`
+	Kind  Kind   `json:"kind" enum:"OIDCClient" doc:"The kind it names; an OIDCClient sends its clientId."`
 }
 
 // AddonFunction is the Function of a settings or an engineless kind, as a Workflow step's is (ADR-0096): an image, from
@@ -311,6 +319,28 @@ func (at *AddonAttributes) validateSettings(op, field string) error {
 			if r.Rule == "" || r.Message == "" {
 				return fault.Invalidf(op, "%s.constraints.rules[%d] needs a rule and a message", field, j)
 			}
+		}
+		if err := st.validateRefs(op, field); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateRefs checks the kind's refs under field: each a field directly under spec.config, other than the target and
+// every other ref, naming an OIDCClient.
+func (s *AddonSettings) validateRefs(op, field string) error {
+	for j, ref := range s.Refs {
+		segs, ok := ConfigField(ref.Field)
+		switch {
+		case !ok || len(segs) != 1:
+			return fault.Invalidf(op, "%s.refs[%d].field %q is not a field directly under spec.config", field, j, ref.Field)
+		case ref.Kind != KindOIDCClient:
+			return fault.Invalidf(op, "%s.refs[%d].kind %q is not %s", field, j, ref.Kind, KindOIDCClient)
+		case ref.Field == s.Target:
+			return fault.Invalidf(op, "%s.refs[%d].field %q is the kind's target", field, j, ref.Field)
+		case slices.ContainsFunc(s.Refs[:j], func(r AddonRef) bool { return r.Field == ref.Field }):
+			return fault.Invalidf(op, "%s.refs[%d].field %q is named twice", field, j, ref.Field)
 		}
 	}
 	return nil

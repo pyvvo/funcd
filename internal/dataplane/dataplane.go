@@ -13,6 +13,7 @@
 package dataplane
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"log/slog"
@@ -86,10 +87,12 @@ type Server struct {
 }
 
 // OIDCGate is the edge's sign-in (ADR-0335): Serve answers a call on an oidc stance, or returns true for it to go on
-// signed in or allowed; Auth answers a path under /.auth/.
+// signed in or allowed; Auth answers a path under /.auth/; FreshSignIn answers /.auth/login with the stance of its
+// return path (ADR-0378).
 type OIDCGate interface {
 	Serve(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName, a router.OIDCAuth) bool
 	Auth(w http.ResponseWriter, r *http.Request)
+	FreshSignIn(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName, a router.OIDCAuth, returnTo string)
 }
 
 // WithOIDC makes the data plane sign callers in with g on an oidc stance (ADR-0335).
@@ -159,6 +162,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if !internal && v1.UnderAuthPath(r.URL.Path) {
 		if s.signIn == nil {
 			fault.WriteProblem(w, fault.NotFoundf(op, "no route for %q", r.URL.Path))
+			return
+		}
+		if r.URL.Path == oidc.LoginPath {
+			s.freshSignIn(w, r, pinned)
 			return
 		}
 		if pinned != "" {
@@ -238,6 +245,69 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.serveByName(w, r, ns, v1.ObjectName(name), rest, hostNS == "" && ns != "default", received, op)
+}
+
+// freshSignIn answers /.auth/login (ADR-0378 Decision 1): the sign-in of the entry that its return path matches on the
+// host, as a request to that path takes it, signs the person in again; a path with no oidc stance gets 404, and a pinned
+// caller only a stance of its namespace (ADR-0353 Decision 4).
+func (s *Server) freshSignIn(w http.ResponseWriter, r *http.Request, pinned v1.NamespaceName) {
+	const op = "dataplane.freshSignIn"
+	returnTo := oidc.ReturnPath(r.URL.Query().Get("return"))
+	path, _, _ := strings.Cut(returnTo, "?")
+	ns, a, err := s.stanceOf(r, path)
+	switch {
+	case err != nil:
+		fault.WriteProblem(w, err)
+	case a == nil:
+		fault.WriteProblem(w, fault.NotFoundf(op, "no sign-in on %q", path))
+	case pinned != "" && ns != pinned:
+		fault.WriteProblem(w, outside())
+	default:
+		s.signIn.FreshSignIn(w, r, ns, *a, returnTo)
+	}
+}
+
+// stanceOf is the namespace and the sign-in of the entry that path matches on r's host, as ServeHTTP resolves them
+// (ADR-0335 Decision 2): a Route's entry, whose add-on engine takes its own stance, else a Function served by name; the
+// sign-in is nil when the path asks for none.
+func (s *Server) stanceOf(r *http.Request, path string) (v1.NamespaceName, *router.OIDCAuth, error) {
+	var hostNS v1.NamespaceName
+	if router.IsFunctionPath(path) {
+		hostNS = router.NamespaceOfHost(r.Host, s.baseDomain)
+	}
+	if s.router != nil {
+		if m, ok := s.router.Resolve(r.Host, path, http.MethodGet); ok && (hostNS == "" || m.Namespace == hostNS && router.IsFunctionPath(m.Path)) {
+			if m.Refused != "" {
+				return "", nil, fault.Unavailablef("dataplane.stanceOf", "the route of this path cannot sign callers in: %s", m.Refused)
+			}
+			if m.Upstream != "" {
+				return m.Namespace, m.OIDC, nil
+			}
+			_, a, err := s.authStance(r, m.Auth, m.OIDC, m.Namespace)
+			return m.Namespace, a, err
+		}
+	}
+	name, _, ok := parseFunctionPath(path)
+	if !ok {
+		return "", nil, nil
+	}
+	ns := cmp.Or(hostNS, v1.NamespaceName(r.Header.Get(namespaceHeader)), "default")
+	obj, err := s.store.Get(context.WithoutCancel(r.Context()), v1.KindFunction.GVK(), ns, v1.ObjectName(name))
+	if err != nil && fault.KindOf(err) != fault.NotFound {
+		return "", nil, fault.Wrapf(err, fault.KindOf(err), "dataplane.stanceOf", "function %s/%s", ns, name)
+	}
+	fn, _ := obj.(*v1.Function)
+	served, err := s.servedByName(r, fn)
+	if err != nil {
+		return "", nil, err
+	}
+	var own v1.AuthMode
+	var ownOIDC *router.OIDCAuth
+	if served {
+		own, ownOIDC = fn.Spec.Ingress.AuthMode(), router.OIDCOf(fn.Spec.Ingress.Stance())
+	}
+	_, a, err := s.authStance(r, own, ownOIDC, ns)
+	return ns, a, err
 }
 
 // asClient makes r come from its client address, which a trusted proxy may have named (ADR-0354 Decisions 2 and 4): the

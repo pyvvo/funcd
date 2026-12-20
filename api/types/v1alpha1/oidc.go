@@ -20,11 +20,12 @@ type OIDCProvider struct {
 
 // OIDCProviderSpec names the issuer, the client and the session key (ADR-0335 Decision 1).
 type OIDCProviderSpec struct {
-	Issuer        string             `json:"issuer" doc:"The provider's issuer URL, as its discovery document names it and as browsers reach it. Without addon, funcd reads the discovery document and every endpoint it names over https only, at addresses reachable from the internet; with addon, at the add-on engine's own address."`
-	Audiences     []string           `json:"audiences,omitempty" doc:"The aud values a Bearer token may carry to sign a call in. Empty, the default, means that a Bearer token signs nobody in."`
-	Client        OIDCProviderClient `json:"client" doc:"The sign-in client: set exactly one of registration, a client funcd registers at the provider, and credentialsSecret, a client made by hand."`
-	SessionSecret ObjectName         `json:"sessionSecret,omitempty" doc:"A Secret of the namespace whose SESSION_KEY holds 32 random bytes, the key that seals the sign-in cookies; unset, funcd generates the key into a Secret it owns, <name>-session. A new key ends every session of the provider."`
-	Addon         ObjectName         `json:"addon,omitempty" doc:"The add-on object of the namespace that serves the provider: funcd reaches the provider at the engine's own address, while browsers use issuer."`
+	Issuer              string             `json:"issuer" doc:"The provider's issuer URL, as its discovery document names it and as browsers reach it. Without addon, funcd reads the discovery document and every endpoint it names over https only, at addresses reachable from the internet; with addon, at the add-on engine's own address."`
+	Audiences           []string           `json:"audiences,omitempty" doc:"The aud values a Bearer token may carry to sign a call in. Empty, the default, means that a Bearer token signs nobody in."`
+	Client              OIDCProviderClient `json:"client" doc:"The sign-in client: set exactly one of registration, a client funcd registers at the provider, and credentialsSecret, a client made by hand."`
+	SessionSecret       ObjectName         `json:"sessionSecret,omitempty" doc:"A Secret of the namespace whose SESSION_KEY holds 32 random bytes, the key that seals the sign-in cookies; unset, funcd generates the key into a Secret it owns, <name>-session. A new key ends every session of the provider."`
+	Addon               ObjectName         `json:"addon,omitempty" doc:"The add-on object of the namespace that serves the provider: funcd reaches the provider at the engine's own address, while browsers use issuer."`
+	RevocationsFunction ObjectName         `json:"revocationsFunction,omitempty" doc:"A Function of the namespace that keeps the provider's back-channel logouts, so a restart keeps them: the edge sends it each one and reads them back after a start, before the first session read. Unset, a restart forgets them."`
 }
 
 // OIDCProviderClient is the client funcd signs users in as: exactly one of Registration and CredentialsSecret.
@@ -101,8 +102,8 @@ func (p *OIDCProvider) Validate() error {
 	if (c.Registration == nil) == (c.CredentialsSecret == "") {
 		return fault.Invalidf(op, "spec.client must set exactly one of registration and credentialsSecret")
 	}
-	fields := []string{"spec.sessionSecret", "spec.addon", "spec.client.credentialsSecret"}
-	names := []ObjectName{p.Spec.SessionSecret, p.Spec.Addon, c.CredentialsSecret}
+	fields := []string{"spec.sessionSecret", "spec.addon", "spec.client.credentialsSecret", "spec.revocationsFunction"}
+	names := []ObjectName{p.Spec.SessionSecret, p.Spec.Addon, c.CredentialsSecret, p.Spec.RevocationsFunction}
 	if r := c.Registration; r != nil {
 		if r.Rotate < 0 {
 			return fault.Invalidf(op, "spec.client.registration.rotate %d must not be negative", r.Rotate)

@@ -76,6 +76,7 @@ This page lists the spec and status fields of Addon, AddonObject and AddonRevisi
 | `constraints` | object, [`Addon.spec.runtimes[].attributes.settings[].constraints`](#addonspecruntimesattributessettingsconstraints) | What an object must keep at admission, beside its schema, which is its Function's contract. |
 | `function` | object, [`Addon.spec.runtimes[].attributes.function`](#addonspecruntimesattributesfunction), required | The Function that applies a target's objects: an image, from which funcd creates one Function for each target that an object of the kind names, or an existing Function of the target's namespace. A target may name its own in its spec.functions. |
 | `kind` | string, required | The settings kind, a kind name as the Addon's kind is, served at its plural. |
+| `refs` | array of [`Addon.spec.runtimes[].attributes.settings[].refs[]`](#addonspecruntimesattributessettingsrefs) | Fields directly under spec.config that name an object of funcd's in the object's namespace. Each call sends what funcd knows of the named object with the object, under refs and the field's name: an OIDCClient's clientId. |
 | `resync` | string, a duration: whole numbers with the units h, m, s and ms, largest unit first (10m, 1h30m, 500ms) | How often funcd sends a target's objects again with no change, from 1s to 24h; unset is 10m. |
 | `target` | string, required | The string field under spec.config that names the object's target, such as spec.config.provider. A replace of the Addon cannot change it. |
 
@@ -101,6 +102,13 @@ This page lists the spec and status fields of Addon, AddonObject and AddonRevisi
 | --- | --- | --- |
 | `message` | string, required | What a refusal says. |
 | `rule` | string, required | A single $&#123;&#123; &#125;&#125; condition over object, oldObject (on a replace) and others. |
+
+### `Addon.spec.runtimes[].attributes.settings[].refs[]`
+
+| Field | Type and limits | Description |
+| --- | --- | --- |
+| `field` | string, required | The string field directly under spec.config that names the object, such as spec.config.client. |
+| `kind` | string, required, one of `OIDCClient` | The kind it names; an OIDCClient sends its clientId. |
 
 ### `Addon.spec.runtimes[].attributes.snapshot`
 

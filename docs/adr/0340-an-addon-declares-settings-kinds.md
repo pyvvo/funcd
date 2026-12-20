@@ -5,6 +5,8 @@
   folded
 - **Superseded in part by**: [ADR-0344](0344-an-add-on-ships-runtimes-and-its-kind-runs-on-one-of-them.md) (2026-11-23) — Decision 1 (an Addon's settings kinds sit in the attributes of its engine's entry).
 - **Superseded in part by**: [ADR-0358](0358-an-add-on-kinds-function-comes-from-an-image-and-its-contract-is-the-kinds-schema.md) (2026-11-24) — Decisions 1 (`schema` goes, `function` gains `image`, `target` is fixed), 2 and 5 (a kind's checks) and 3 and 4 (which revision a write is checked against).
+- **Amended in place**: 2026-12-20, by the decider on [#1647](https://github.com/pyvvo/funcd/issues/1647): a settings kind's `refs`, fields that name an
+  OIDCClient whose client ID each call sends (Decision 1)
 - **Date**: 2026-11-21
 - **Deciders**: green-0-rabbit
 - **Tags**: addons, admission, kinds, expressions
@@ -92,7 +94,9 @@ settings object is checked against the Addon as it is now).
    (a string field under `spec.config` that names the object's target, an object of the Addon's `spec.kind` in the same
    namespace), `resync` (from 1s to 24h, 10m when unset), `function.ref`, required (the kind's Function, of the
    object's namespace, named as a Workflow step names its Function, ADR-0341), `schema` (the JSON Schema of
-   `spec.config`, in the contract profile) and `constraints`.
+   `spec.config`, in the contract profile) and `constraints`. (amended 2026-12-20) A kind may list `refs`, each a
+   string field directly under `spec.config`, other than `target` and the other refs, and the kind it names,
+   `OIDCClient`: each call sends that client's ID with the object (ADR-0341 Decision 2).
 2. **Registration.** The Addon admissions of ADR-0332 Decision 1 cover every kind the Addon adds: on a create and on an
    update, no settings kind may be a kind of funcd's, another kind of the Addon, or a kind of another Addon, compared
    by plural, and the answer is 400 for funcd's kind or the Addon's own, 409 for another Addon's. An update now takes
@@ -157,6 +161,13 @@ type AddonSettings struct {
 	Function    AddonSettingsFunction `json:"function"`
 	Schema      json.RawMessage  `json:"schema"`
 	Constraints AddonConstraints `json:"constraints,omitzero"`
+	Refs        []AddonRef       `json:"refs,omitempty"` // (amended 2026-12-20)
+}
+
+// AddonRef is a field that names an OIDCClient of the object's namespace (amended 2026-12-20).
+type AddonRef struct {
+	Field string `json:"field"` // e.g. spec.config.client
+	Kind  Kind   `json:"kind"`  // OIDCClient
 }
 
 // AddonSettingsFunction names the kind's Function, as a Workflow step's function.ref does (ADR-0094).
@@ -237,6 +248,8 @@ settings:
 - [ ] `addon-settings` reads the namespace under ADR-0147's lock; two creates cannot both pass a count.
 - [ ] A rule is checked against the kind's schema when the Addon is applied.
 - [ ] Settings objects count toward `addons.maxSettingsPerNamespace` only.
+- [ ] (amended 2026-12-20) A ref that is no field directly under `spec.config`, the target, named twice or of
+      another kind than `OIDCClient` refuses the Addon with 400.
 
 ## Consequences
 

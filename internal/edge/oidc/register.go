@@ -22,18 +22,21 @@ type clientMetadata struct {
 	RedirectURIs []string `json:"redirect_uris"`
 	// PostLogoutRedirectURIs is RP-Initiated Logout 1.0's list; rauthy reads one address, PostLogoutRedirectURI, set when
 	// the client serves one host (#1628).
-	PostLogoutRedirectURIs  []string `json:"post_logout_redirect_uris,omitempty"`
-	PostLogoutRedirectURI   string   `json:"post_logout_redirect_uri,omitempty"`
-	GrantTypes              []string `json:"grant_types"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
-	ClientName              string   `json:"client_name"`
+	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris,omitempty"`
+	PostLogoutRedirectURI  string   `json:"post_logout_redirect_uri,omitempty"`
+	// BackchannelLogoutURI is where the provider sends its logout tokens, with sid required (ADR-0377 Decision 5).
+	BackchannelLogoutURI             string   `json:"backchannel_logout_uri,omitempty"`
+	BackchannelLogoutSessionRequired bool     `json:"backchannel_logout_session_required,omitempty"`
+	GrantTypes                       []string `json:"grant_types"`
+	TokenEndpointAuthMethod          string   `json:"token_endpoint_auth_method"`
+	ClientName                       string   `json:"client_name"`
 }
 
 // metadata is the client named name with callbacks as its redirect URIs, their hosts' roots as where a sign-out returns,
-// and method as its token endpoint's.
-func metadata(name string, callbacks []string, method string) clientMetadata {
+// method as its token endpoint's and logout, when set, as where its logout tokens go (ADR-0377 Decision 5).
+func metadata(name string, callbacks []string, method, logout string) clientMetadata {
 	m := clientMetadata{RedirectURIs: callbacks, GrantTypes: []string{"authorization_code"}, TokenEndpointAuthMethod: method,
-		ClientName: name}
+		ClientName: name, BackchannelLogoutURI: logout, BackchannelLogoutSessionRequired: logout != ""}
 	for _, cb := range callbacks {
 		m.PostLogoutRedirectURIs = append(m.PostLogoutRedirectURIs, postLogoutURI(cb))
 	}
@@ -57,6 +60,8 @@ type clientInfo struct {
 	// PostLogoutRedirectURIs and PostLogoutRedirectURI are what a read names of where a sign-out returns (#1628).
 	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
 	PostLogoutRedirectURI  string   `json:"post_logout_redirect_uri"`
+	// BackchannelLogoutURI is what a read names of where the logout tokens go (ADR-0377 Decision 5).
+	BackchannelLogoutURI string `json:"backchannel_logout_uri"`
 }
 
 // stored is the client the Secret holds.

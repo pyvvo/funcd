@@ -16,6 +16,12 @@
   (the stance takes a `client`), Decision 3 (a host's entries also use one client), Decisions 4 and 5 (a sign-in, its
   `aud` checks and its cookies use the host's client) and Decision 10 (the 503 while a provider has no usable client,
   and the conditions of a stance whose client is missing, mismatched or in conflict)
+- **Superseded in part by**: [ADR-0377](0377-the-edge-ends-a-session-the-provider-signs-out.md) (2026-12-20) — Decision 1 (the kind gains
+  `revocationsFunction`), Decision 5 (a session read also checks the revocations) and Decision 10 (the 503 also
+  while a provider's kept revocations are not read back, and the reason `RevocationsFunctionNotFound`)
+- **Superseded in part by**: [ADR-0378](0378-an-app-asks-the-edge-for-a-fresh-sign-in.md) (2026-12-20) — Decision 3
+  (`/.auth/` gains `login`) and Decision 4 (a sign-in may ask the provider for a fresh authentication, and the callback
+  then checks `auth_time`)
 - **Date**: 2026-11-19
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, auth, oidc, shims

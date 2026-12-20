@@ -165,8 +165,33 @@ or a provider without an `end_session_endpoint`, the provider's own session stay
 A session ends when the provider's ID token expires, after 30 minutes with rauthy's default. A page load then signs in
 again; any other call gets 401 `sign in first`, so a form sent after that loses its input.
 
+A sign-out elsewhere ends the session too: in another App on the same provider, on the provider's own account page, or
+when an admin revokes the user's sessions. The provider sends a logout token to each client's back-channel logout
+address, which funcd registers when the provider's discovery offers it, and the edge signs that session out at once;
+the next page load goes through the provider. For an add-on provider such as rauthy, that address is the edge on the
+workers' bridge, so on containerd it needs `server.network.egress: true`; without it, and under `funcdctl dev`, the
+engine cannot reach the edge, funcd registers no address, and the session lasts until its ID token expires. With a
+client made by hand, set the address at the provider: `https://<host>/.auth/backchannel-logout`.
+
+The edge keeps these sign-outs in memory for 24 hours. To keep them across a restart, name a Function in
+[`revocationsFunction`](spec.md#oidcproviderspec): the edge sends it each sign-out as a
+`funcd.oidc.revocation.keep` event, and after a start reads them back with `funcd.oidc.revocation.list` before it serves
+a session of the provider. While that Function fails, those sessions get 503 `sign-in is unavailable`.
+
 A call with a session and another method than `GET`, `HEAD` or `OPTIONS` must come from the host's own origin, or it
 gets 403. An app that calls an API on another host sends such a call with a token.
+
+## Ask for a fresh sign-in
+
+An action that needs a recent sign-in, such as a delete, reads `auth_time` from the principal's claims. When it is
+too old, the App sends the browser to `/.auth/login?return=<path>`: the edge sends it to the provider with
+`prompt=login`, the provider asks for the credentials again, and the browser lands on `<path>` with a session whose
+ID token carries a recent `auth_time`. With `max_age=<seconds>` in place of the prompt, the provider asks again only
+when the last authentication is older, and the callback refuses an `auth_time` that is still older, with 401.
+
+The sign-in uses the provider and the client of `<path>`'s stance on the host, and a path that asks for no sign-in
+gets 404. `return` stays on the host: another host or a path under `/.auth/` lands on `/`. The earlier session signs
+requests in until the callback replaces it, and the sessions of other hosts are unchanged.
 
 ## Rotate the client's secret
 
