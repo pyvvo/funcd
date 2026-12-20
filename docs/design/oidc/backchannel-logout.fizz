@@ -1,0 +1,125 @@
+---
+# Back-Channel Logout at the edge (ADR-0377). A provider ends a user's session and sends a logout token for its sid to
+# the edge; it sends it again until the edge answers 200 (rauthy retries every 60 to 90 s, up to 100 times). The edge
+# verifies the token, applies the revocation to its in-memory index, then calls the OIDCProvider's revocations
+# Function to keep the record, and answers 200 only once the Function has kept it. A record lives for the retention,
+# at least the ID token's lifetime. The edge may crash once, losing its index and any delivery in flight. After a start,
+# the first request that needs the provider waits while the edge reads the kept records back from the Function and
+# merges them into its index; a delivery may land meanwhile. A request with the revoked session reaches the gate at any
+# time while its ID token is live. Every action is atomic. Environment: the Function answers every call (a failed keep
+# is a crash before the answer, which the provider's retry covers); the clock is one shared tick; Apply stands for a
+# token whose signature and claims passed.
+deadlock_detection: false
+options:
+  max_concurrent_actions: 1
+  max_actions: 8
+  crash_on_yield: false
+---
+# diagram: phase
+# mutant ack-before-keep: NoAcknowledgedRevocationServed
+# mutant no-refill: NoAcknowledgedRevocationServed
+# mutant refill-replaces: NoAcknowledgedRevocationServed
+# mutant serve-before-read: NoAcknowledgedRevocationServed
+# mutant short-retention: ARecordOutlivesItsToken
+
+# ack-before-keep: the edge answers 200 before the Function keeps the record, so a crash between the two loses it for
+#   good: the provider stops sending, and the read-back finds nothing.
+# no-refill: the edge starts ready without reading the kept records back, so its empty index serves revoked sessions.
+# refill-replaces: the read-back replaces the index, dropping a delivery applied while the read was in flight.
+# serve-before-read: the gate serves a request while the read-back is in flight, from an index still empty.
+# short-retention: a record lives less than the ID token, so a revoked session comes back before its token expires.
+MUTANT = ""
+
+EXP = 3
+RET = 3
+TMAX = 4
+
+action Init:
+    clock = 0
+    logout = False
+    acked = False
+    dl = "idle"
+    mem = False
+    mem_exp = 0
+    store = False
+    store_exp = 0
+    phase = "up"
+    crashes = 0
+    bad = False
+    early = False
+
+atomic action Logout:
+    require not logout
+    logout = True
+
+atomic fair action Apply:
+    require logout and not acked and dl == "idle" and phase != "down"
+    r = RET
+    if MUTANT == "short-retention":
+        r = RET - 1
+    mem = True
+    mem_exp = clock + r
+    dl = "applied"
+    if MUTANT == "ack-before-keep":
+        acked = True
+
+atomic fair action Keep:
+    require dl == "applied" and phase != "down"
+    r = RET
+    if MUTANT == "short-retention":
+        r = RET - 1
+    store = True
+    store_exp = clock + r
+    acked = True
+    dl = "idle"
+
+atomic action Crash:
+    require phase != "down" and crashes < 1
+    phase = "down"
+    mem = False
+    dl = "idle"
+    crashes += 1
+
+atomic fair action Start:
+    require phase == "down"
+    if MUTANT == "no-refill":
+        phase = "up"
+    else:
+        phase = "reading"
+
+atomic fair action ReadBack:
+    require phase == "reading"
+    if MUTANT == "refill-replaces":
+        mem = store
+        mem_exp = store_exp
+    elif store:
+        if not mem or store_exp > mem_exp:
+            mem_exp = store_exp
+        mem = True
+    phase = "up"
+
+atomic action Request:
+    if MUTANT != "serve-before-read":
+        require phase == "up"
+    require phase != "down" and clock < EXP
+    if not mem and acked:
+        bad = True
+
+atomic fair action Tick:
+    require clock < TMAX
+    clock += 1
+    if store and clock >= store_exp:
+        store = False
+        if clock < EXP:
+            early = True
+    if mem and clock >= mem_exp:
+        mem = False
+
+always assertion NoAcknowledgedRevocationServed:
+    return not bad
+
+always assertion ARecordOutlivesItsToken:
+    return not early
+
+always eventually assertion ALogoutTakesEffect:
+    return not logout or acked or clock >= EXP
