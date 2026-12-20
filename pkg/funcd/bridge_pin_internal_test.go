@@ -390,3 +390,33 @@ func TestScenarioBackChannelLogoutPinned(t *testing.T) {
 	res, detail = visitor.send(t, p)
 	require.Equal(t, http.StatusOK, res.StatusCode, detail)
 }
+
+// ADR-0378 Decision 1 under ADR-0353 Decision 4: the engine of team asking for a fresh sign-in on a path whose stance is
+// other's gets 403, and nobody is sent to the provider; a visitor is sent there.
+func TestFreshSignInPinned(t *testing.T) {
+	t.Parallel()
+	idp := oidcprovider.New(t, oidcprovider.Options{})
+	key := make([]byte, 32)
+	_, _ = rand.Read(key)
+	session := &v1.Secret{TypeMeta: tmeta(v1.KindSecret)}
+	session.Name, session.Namespace, session.ResourceGroup = "sso-session", "other", "rg1"
+	session.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{"SESSION_KEY": key}}
+	creds := &v1.Secret{TypeMeta: tmeta(v1.KindSecret)}
+	creds.Name, creds.Namespace, creds.ResourceGroup = "sso-client", "other", "rg1"
+	creds.Spec = v1.SecretSpec{Type: v1.SecretTypeOpaque, Data: map[string][]byte{"CLIENT_ID": []byte("app"), "CLIENT_SECRET": []byte("s3cret")}}
+	sso := &v1.OIDCProvider{TypeMeta: tmeta(v1.KindOIDCProvider)}
+	sso.Name, sso.Namespace, sso.ResourceGroup = "sso", "other", "rg1"
+	sso.Spec = v1.OIDCProviderSpec{Issuer: idp.Issuer(), SessionSecret: "sso-session", Client: v1.OIDCProviderClient{CredentialsSecret: "sso-client"}}
+	app := page("other", "app", "app.example.com", "/")
+	app.Spec.Auth = &v1.RouteAuth{Mode: v1.AuthOIDC, Provider: "sso"}
+	p := bridgePlatform(t, append(sites(), session, creds, sso, app), WithOIDCBackChannel(idp.Transport()))
+
+	pinned := bridgeCall(teamEngine, "app.example.com", "/.auth/login?return=/", "")
+	res, detail := pinned.send(t, p)
+	refused(t, res, detail, "a fresh sign-in on other's stance from team's engine")
+
+	visitor := publicCall("app.example.com", "/.auth/login?return=/", "")
+	res, detail = visitor.send(t, p)
+	require.Equal(t, http.StatusFound, res.StatusCode, detail)
+	require.Contains(t, res.Header.Get("Location"), "prompt=login")
+}

@@ -70,7 +70,8 @@ and no call reads it; `NetDestination` and `Invocation` are no step of a call. A
 | A Function's add-on call refused | An alias not bound, a forbid or bad token, a path the edge refuses, a held namespace, an engine not Ready or silent, a body over the cap; no reply header | `addons.callPayloadLimit` 1 MiB | 403, 404, 413 or 503, `local.addon-*` | decided | ADR-0338 Decision 6, `TestScenarioAddonCallRefused`, `TestScenarioAddonCallPath`, `TestScenarioAddonCallTooLarge` |
 | A Site's deploy | The last good build serves until the new index is written and the Route moves | none | `Ready=False`, `IndexMissing` or `ArtifactNotFound` | decided | ADR-0139 Decision 3, `TestScenarioRedeploySwapsAtomically` |
 | A GET or another path on a cloudevent Function | Unless it lies under `/health/` or its contract refuses the input, it wakes the worker, whose shim answers only `POST /` | a cold start | the shim's 404 | decided | ADR-0134 Contracts Wiring, ADR-0016 Decision 3, ADR-0243 Context |
-| A path under `/.auth/` | The edge answers it on every host before the Route match: the sign-in's callback, the logout, the back-channel logout, else 404 | none | 404 `no route for "<path>"` | decided | ADR-0335 Decision 3, ADR-0377 Decision 1, `TestScenarioOidcAuthPaths` |
+| A path under `/.auth/` | The edge answers it on every host before the Route match: the sign-in's callback, the logouts, the fresh sign-in, else 404 | none | 404 `no route for "<path>"` | decided | ADR-0335 Decision 3, ADR-0377 Decision 1, ADR-0378 Decision 1, `TestScenarioOidcAuthPaths` |
+| `/.auth/login` | Signs the person in again with the stance of `return`'s path, `prompt=login` or `max_age`; `return` stays on the host; with `max_age`, a missing or stale `auth_time` is refused | `authTimeSkew` 1 min | 302; 400 `max_age`; 404 no stance; 401 stale | decided | ADR-0378 Decisions 1 to 3, `TestScenarioFreshSignInMaxAge`, `TestScenarioFreshSignInNoStance` |
 | A logout token on `/.auth/backchannel-logout` | Checked with its provider's keys, on the bridge for the caller's namespace only; its `sid`, or its `sub` up to its `iat`, is signed out at once and kept by `revocationsFunction` before the 200 | `revocationRetention` 24 h | 200; 400; 403; 503 unkept | decided | ADR-0377 Decisions 1 to 4, `TestScenarioBclTokenRefused`, `TestScenarioBclKeepFails` |
 | An OIDCProvider whose `revocationsFunction` is missing | `Ready=False`, `RevocationsFunctionNotFound`, after its other checks | none | `Pending` | decided | ADR-0377 Decision 6, `TestOidcProviderRevocationsFunctionNotFound` |
 | A client's `backchannel_logout_uri` | Sent when discovery supports it: an add-on provider's is the edge on the bridge, none where its engine reaches nothing; else the first host's. A read that differs gets the PUT | none | the client's metadata | decided | ADR-0377 Decision 5, `TestScenarioBclRegistration`, `TestBclRegistrationOfAnAddonProvider` |
@@ -151,7 +152,9 @@ and no call reads it; `NetDestination` and `Invocation` are no step of a call. A
 | `keyRefetchInterval` | 1m | `internal/edge/oidc/keyset.go` |
 | `logoutTokenMaxAge` | 2m | `internal/edge/oidc/logout_token.go` |
 | `maxLogoutBodyBytes` | 64KiB | `internal/edge/oidc/logout_token.go` |
+| `authTimeSkew` | 1m | `internal/edge/oidc/oidc.go` |
 | `maxCookieBytes` | 4096 | `internal/edge/oidc/oidc.go` |
+| `maxFreshSignInAge` | 24h | `internal/edge/oidc/oidc.go` |
 | `maxStateCookies` | 4 | `internal/edge/oidc/oidc.go` |
 | `randomBytes` | 32 | `internal/edge/oidc/oidc.go` |
 | `stateTTL` | 10m | `internal/edge/oidc/oidc.go` |

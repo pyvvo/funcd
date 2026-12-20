@@ -21,6 +21,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -51,10 +52,19 @@ func Strip(h http.Header) {
 	}
 }
 
-// funcd's paths under /.auth/ (ADR-0335 Decision 3).
+// funcd's paths under /.auth/ (ADR-0335 Decision 3, ADR-0378 Decision 1).
 const (
 	callbackPath = v1.AuthPath + "/callback"
 	logoutPath   = v1.AuthPath + "/logout"
+	// LoginPath is the fresh sign-in, whose stance the data plane resolves from its return path (ADR-0378).
+	LoginPath = v1.AuthPath + "/login"
+)
+
+// A fresh sign-in's max_age is at most maxFreshSignInAge, and the callback takes an auth_time up to authTimeSkew older
+// than max_age allows, for the provider's clock (ADR-0378 Decisions 2 and 3).
+const (
+	maxFreshSignInAge = 24 * time.Hour
+	authTimeSkew      = time.Minute
 )
 
 // The cookies (ADR-0335 Decision 5): <kind>.<namespace>.<provider>, under https with the __Host- prefix. The state
@@ -408,13 +418,15 @@ type sessionData struct {
 	IDToken string `json:"idToken"`
 }
 
-// stateData is the state cookie's sealed JSON: the sign-in's state, nonce and PKCE verifier, and the first path.
+// stateData is the state cookie's sealed JSON: the sign-in's state, nonce and PKCE verifier, the first path, and a fresh
+// sign-in's max_age (ADR-0378 Decision 2).
 type stateData struct {
 	State    string `json:"state"`
 	Nonce    string `json:"nonce"`
 	Verifier string `json:"verifier"`
 	Path     string `json:"path"`
 	Expires  int64  `json:"exp"`
+	MaxAge   *int64 `json:"maxAge,omitempty"`
 }
 
 // session is the call's session of the provider: the ID token's claims and the token, when the cookie opens and the
@@ -659,8 +671,55 @@ func (g *Gate) oauth2Config(v *view, callback string) (*oauth2.Config, error) {
 // redirect sends a navigation to the provider with a new state cookie: the state, the nonce, the PKCE verifier and
 // the first path (ADR-0335 Decision 4).
 func (g *Gate) redirect(w http.ResponseWriter, r *http.Request, v *view) {
-	st := stateData{State: random(), Nonce: random(), Verifier: oauth2.GenerateVerifier(), Path: r.URL.RequestURI(),
-		Expires: g.clock.Now().Add(stateTTL).Unix()}
+	g.startSignIn(w, r, v, r.URL.RequestURI(), false, nil)
+}
+
+// FreshSignIn sends the browser to the provider for a fresh authentication with a's provider and client (ADR-0378
+// Decisions 1 and 2): prompt=login, or max_age when the query names one from 0 to 86400, landing on returnTo, a path
+// of the host, after the callback. The session cookie stays until the callback replaces it.
+func (g *Gate) FreshSignIn(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName, a router.OIDCAuth, returnTo string) {
+	ctx := r.Context()
+	maxAge, err := maxAgeOf(r.URL.Query())
+	if err != nil {
+		fault.WriteProblem(w, err)
+		return
+	}
+	v, err := g.load(ctx, ns, a.Provider, a.Client)
+	if err != nil {
+		g.unavailable(ctx, w, signer{providerKey{ns, a.Provider}, a.Client}, err)
+		return
+	}
+	g.startSignIn(w, r, v, returnTo, true, maxAge)
+}
+
+// ReturnPath is where a fresh sign-in lands, as a sign-in returns to its first path: a path of the host, else / (ADR-0378
+// Decision 1).
+func ReturnPath(raw string) string { return firstPath(raw) }
+
+// maxAgeOf is the query's max_age, nil without one; one that is not a whole number of seconds from 0 to 86400 is Invalid.
+func maxAgeOf(q url.Values) (*int64, error) {
+	if !q.Has("max_age") {
+		return nil, nil
+	}
+	n, err := strconv.ParseInt(q.Get("max_age"), 10, 64)
+	if limit := int64(maxFreshSignInAge / time.Second); err != nil || n < 0 || n > limit {
+		return nil, fault.Invalidf(op, "max_age must be a whole number of seconds from 0 to %d", limit)
+	}
+	return &n, nil
+}
+
+// startSignIn sends a navigation to the provider with a new state cookie for a sign-in landing on path; a fresh one asks
+// the provider for max_age, else for prompt=login (ADR-0335 Decision 4, ADR-0378 Decision 2).
+func (g *Gate) startSignIn(w http.ResponseWriter, r *http.Request, v *view, path string, fresh bool, maxAge *int64) {
+	st := stateData{State: random(), Nonce: random(), Verifier: oauth2.GenerateVerifier(), Path: path,
+		Expires: g.clock.Now().Add(stateTTL).Unix(), MaxAge: maxAge}
+	params := []oauth2.AuthCodeOption{oauth2.S256ChallengeOption(st.Verifier), oauth2.SetAuthURLParam("nonce", st.Nonce)}
+	switch {
+	case maxAge != nil:
+		params = append(params, oauth2.SetAuthURLParam("max_age", strconv.FormatInt(*maxAge, 10)))
+	case fresh:
+		params = append(params, oauth2.SetAuthURLParam("prompt", "login"))
+	}
 	cfg, err := g.oauth2Config(v, g.callback(host(r)))
 	if err != nil {
 		g.unavailable(r.Context(), w, v.signer(), err)
@@ -674,8 +733,7 @@ func (g *Gate) redirect(w http.ResponseWriter, r *http.Request, v *view) {
 		return
 	}
 	http.SetCookie(w, g.cookie(name, value, int(stateTTL/time.Second)))
-	http.Redirect(w, r, cfg.AuthCodeURL(st.State, oauth2.S256ChallengeOption(st.Verifier),
-		oauth2.SetAuthURLParam("nonce", st.Nonce)), http.StatusFound)
+	http.Redirect(w, r, cfg.AuthCodeURL(st.State, params...), http.StatusFound)
 }
 
 func random() string {
@@ -731,6 +789,12 @@ func (g *Gate) signInCallback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		refuse(fmt.Sprintf("the ID token is not valid: %v", err))
 		return
+	}
+	if st.MaxAge != nil {
+		if err := g.recentAuth(raw, *st.MaxAge); err != nil {
+			refuse(err.Error())
+			return
+		}
 	}
 	plain, _ := json.Marshal(sessionData{IDToken: raw})
 	sessionName := g.cookieName(sessionCookie, v.providerKey)
@@ -904,6 +968,22 @@ func (g *Gate) verifyIDToken(ctx context.Context, v *view, raw, nonce string) (t
 		return time.Time{}, fault.Unauthorizedf(op, "the nonce is not this sign-in's")
 	}
 	return idt.Expiry, nil
+}
+
+// recentAuth checks that the ID token's auth_time lies within maxAge seconds of now, give or take authTimeSkew, as
+// OpenID Connect Core §3.1.2.1 asks of a client that sent max_age (ADR-0378 Decision 3).
+func (g *Gate) recentAuth(raw string, maxAge int64) error {
+	var c struct {
+		AuthTime *float64 `json:"auth_time"`
+	}
+	payload, err := tokenPayload(raw)
+	if err != nil || json.Unmarshal(payload, &c) != nil || c.AuthTime == nil {
+		return errors.New("the ID token carries no auth_time, which max_age asks for")
+	}
+	if g.clock.Now().Sub(unixTime(*c.AuthTime)) > time.Duration(maxAge)*time.Second+authTimeSkew {
+		return fmt.Errorf("the provider's last authentication is older than max_age, %d s", maxAge)
+	}
+	return nil
 }
 
 // firstPath is where a sign-in returns: the path it began at when it starts with / but not //, /\ or /.auth, else /.

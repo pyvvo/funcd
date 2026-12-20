@@ -337,3 +337,39 @@ func TestScenarioOidcByNameOtherHost(t *testing.T) {
 	require.Equal(t, http.StatusFound, resp.StatusCode)
 	require.Zero(t, e.reached(), "nothing wakes")
 }
+
+// scenario: fresh-sign-in-no-stance — /.auth/login signs the person in again with the stance of its return path's entry
+// on the host, and a path that asks for no sign-in gets 404 and sends nobody to the provider (ADR-0378 Decision 1).
+func TestScenarioFreshSignInNoStance(t *testing.T) {
+	t.Parallel()
+	e := newSignInEdge(t)
+	e.provider("sso", nil, "app.example.com")
+	e.program(entry("app", "app.example.com", oidcRule("/api", "sso", ""),
+		router.CompiledRule{Path: "/", Function: "app", Auth: v1.AuthOpen}))
+
+	resp := e.call(http.MethodGet, "app.example.com", oidc.LoginPath+"?return=/api/orders", nil)
+	require.Equal(t, http.StatusFound, resp.StatusCode)
+	to, err := url.Parse(resp.Header.Get("Location"))
+	require.NoError(t, err)
+	require.Equal(t, "login", to.Query().Get("prompt"), "the stance of /api, with prompt=login")
+	require.Equal(t, "sso-client", to.Query().Get("client_id"))
+
+	resp = e.call(http.MethodGet, "app.example.com", oidc.LoginPath+"?return=/public", nil)
+	require.Equal(t, http.StatusNotFound, resp.StatusCode, "/public asks for no sign-in")
+	require.Empty(t, resp.Header.Get("Location"))
+	require.Zero(t, e.idp.Calls(oidcprovider.OpToken))
+}
+
+// An off-host or empty return lands on / and takes the stance of /, not of a path that matches no entry (ADR-0378
+// Decision 1).
+func TestFreshSignInReturnTakesTheRootsStance(t *testing.T) {
+	t.Parallel()
+	e := newSignInEdge(t)
+	e.provider("sso", nil, "root.example.com")
+	e.program(entry("root", "root.example.com", oidcRule("/", "sso", "")))
+	for _, ret := range []string{"https://evil.example/x", "//evil.example/x", ""} {
+		resp := e.call(http.MethodGet, "root.example.com", oidc.LoginPath+"?return="+url.QueryEscape(ret), nil)
+		require.Equal(t, http.StatusFound, resp.StatusCode, "return %q takes the stance of /", ret)
+		require.Contains(t, resp.Header.Get("Location"), "prompt=login")
+	}
+}

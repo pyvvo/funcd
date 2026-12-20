@@ -85,6 +85,7 @@ type Claims struct {
 	Email             string   `json:"email,omitempty"`
 	Padding           string   `json:"padding,omitempty"`
 	SessionID         string   `json:"sid,omitempty"`
+	AuthTime          int64    `json:"auth_time,omitempty"`
 }
 
 // Client is a client the provider knows.
@@ -159,6 +160,7 @@ type Provider struct {
 	beforeToken func()
 	sequence    int
 	session     string
+	authorized  url.Values
 }
 
 // New starts the provider; the test's cleanup stops it.
@@ -232,6 +234,13 @@ func (p *Provider) KeepSecretOnUpdate(keep bool) { p.mu.Lock(); p.keepSecret = k
 
 // MaskSecretOnRead makes a read answer the secret masked.
 func (p *Provider) MaskSecretOnRead(mask bool) { p.mu.Lock(); p.maskOnRead = mask; p.mu.Unlock() }
+
+// LastAuthorization is the query of the last authorization request, as prompt and max_age reach the provider.
+func (p *Provider) LastAuthorization() url.Values {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.authorized
+}
 
 // SessionID is the session the ID tokens name from now on, with BackchannelLogout.
 func (p *Provider) SessionID() string { p.mu.Lock(); defer p.mu.Unlock(); return p.session }
@@ -439,6 +448,7 @@ func (p *Provider) authorize(w http.ResponseWriter, r *http.Request) {
 	c, known := p.clients[q.Get("client_id")]
 	deny := p.deny
 	p.deny = ""
+	p.authorized = q
 	p.mu.Unlock()
 	redirect := q.Get("redirect_uri")
 	if !known || !slices.Contains(c.RedirectURIs, redirect) {
