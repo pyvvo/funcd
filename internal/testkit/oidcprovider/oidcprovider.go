@@ -63,6 +63,9 @@ type Options struct {
 	RegistrationToken string
 	// NoRegistration leaves registration_endpoint out of the discovery document, as a provider without RFC 7591 does.
 	NoRegistration bool
+	// NoEndSession leaves end_session_endpoint out of the discovery document, as a provider without RP-Initiated
+	// Logout does.
+	NoEndSession bool
 }
 
 // Claims are an ID token's claims.
@@ -90,6 +93,8 @@ type Client struct {
 	GrantTypes        []string `json:"grant_types,omitempty"`
 	AuthMethod        string   `json:"token_endpoint_auth_method,omitempty"`
 	Name              string   `json:"client_name,omitempty"`
+	// PostLogoutRedirectURI is the one address rauthy's registration keeps of where a sign-out returns.
+	PostLogoutRedirectURI string `json:"post_logout_redirect_uri,omitempty"`
 }
 
 // Snapshot is the provider's clients at one time.
@@ -306,9 +311,12 @@ func (p *Provider) counted(w http.ResponseWriter, op string) bool {
 }
 
 func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
-	registration := p.issuer + "/register"
+	registration, endSession := p.issuer+"/register", p.issuer+"/logout"
 	if p.opts.NoRegistration {
 		registration = ""
+	}
+	if p.opts.NoEndSession {
+		endSession = ""
 	}
 	writeJSON(w, http.StatusOK, struct {
 		Issuer        string   `json:"issuer"`
@@ -316,11 +324,12 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		Token         string   `json:"token_endpoint"`
 		JWKS          string   `json:"jwks_uri"`
 		Registration  string   `json:"registration_endpoint,omitempty"`
+		EndSession    string   `json:"end_session_endpoint,omitempty"`
 		Algs          []string `json:"id_token_signing_alg_values_supported"`
 		AuthMethods   []string `json:"token_endpoint_auth_methods_supported"`
 		Responses     []string `json:"response_types_supported"`
 		Subjects      []string `json:"subject_types_supported"`
-	}{p.issuer, p.issuer + "/authorize", p.issuer + "/token", p.issuer + "/jwks", registration,
+	}{p.issuer, p.issuer + "/authorize", p.issuer + "/token", p.issuer + "/jwks", registration, endSession,
 		[]string{string(RS256), string(EdDSA)}, []string{"client_secret_post", "client_secret_basic"}, []string{"code"},
 		[]string{"public"}})
 }
@@ -506,6 +515,7 @@ func (p *Provider) update(w http.ResponseWriter, r *http.Request) {
 	}
 	p.mu.Lock()
 	c.RedirectURIs, c.GrantTypes, c.AuthMethod, c.Name = next.RedirectURIs, next.GrantTypes, next.AuthMethod, next.Name
+	c.PostLogoutRedirectURI = next.PostLogoutRedirectURI
 	if !p.keepSecret {
 		c.Secret = random()
 	}
