@@ -18,18 +18,33 @@ import (
 // clientMetadata is the client funcd registers (RFC 7591 §2, ADR-0336 Decision 2); a PUT names its client_id (RFC 7592
 // §2.2).
 type clientMetadata struct {
-	ClientID                string   `json:"client_id,omitempty"`
-	RedirectURIs            []string `json:"redirect_uris"`
+	ClientID     string   `json:"client_id,omitempty"`
+	RedirectURIs []string `json:"redirect_uris"`
+	// PostLogoutRedirectURIs is RP-Initiated Logout 1.0's list; rauthy reads one address, PostLogoutRedirectURI, set when
+	// the client serves one host (#1628).
+	PostLogoutRedirectURIs  []string `json:"post_logout_redirect_uris,omitempty"`
+	PostLogoutRedirectURI   string   `json:"post_logout_redirect_uri,omitempty"`
 	GrantTypes              []string `json:"grant_types"`
 	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
 	ClientName              string   `json:"client_name"`
 }
 
-// metadata is the client named name with callbacks as its redirect URIs and method as its token endpoint's.
+// metadata is the client named name with callbacks as its redirect URIs, their hosts' roots as where a sign-out returns,
+// and method as its token endpoint's.
 func metadata(name string, callbacks []string, method string) clientMetadata {
-	return clientMetadata{RedirectURIs: callbacks, GrantTypes: []string{"authorization_code"}, TokenEndpointAuthMethod: method,
+	m := clientMetadata{RedirectURIs: callbacks, GrantTypes: []string{"authorization_code"}, TokenEndpointAuthMethod: method,
 		ClientName: name}
+	for _, cb := range callbacks {
+		m.PostLogoutRedirectURIs = append(m.PostLogoutRedirectURIs, postLogoutURI(cb))
+	}
+	if len(callbacks) == 1 {
+		m.PostLogoutRedirectURI = m.PostLogoutRedirectURIs[0]
+	}
+	return m
 }
+
+// postLogoutURI is where a sign-out returns: the root of the host that callback names.
+func postLogoutURI(callback string) string { return strings.TrimSuffix(callback, callbackPath) + "/" }
 
 // clientInfo is a registration's answer, to a POST, a GET or a PUT (RFC 7591 §3.2.1, RFC 7592 §3).
 type clientInfo struct {
@@ -39,6 +54,9 @@ type clientInfo struct {
 	RegistrationURI   string   `json:"registration_client_uri"`
 	RedirectURIs      []string `json:"redirect_uris"`
 	ClientName        string   `json:"client_name"`
+	// PostLogoutRedirectURIs and PostLogoutRedirectURI are what a read names of where a sign-out returns (#1628).
+	PostLogoutRedirectURIs []string `json:"post_logout_redirect_uris"`
+	PostLogoutRedirectURI  string   `json:"post_logout_redirect_uri"`
 }
 
 // stored is the client the Secret holds.

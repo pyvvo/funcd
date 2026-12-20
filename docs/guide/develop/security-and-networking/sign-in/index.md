@@ -155,8 +155,12 @@ funcd removes these headers from every request that it did not sign in.
 
 ## End a session
 
-`/.auth/logout` on a host clears funcd's session cookies there. The provider's own session stays, so the next page load
-can sign the user in again without a password.
+`/.auth/logout` on a host clears funcd's session cookies there. When funcd registered the host's client, it then sends
+the browser to the provider's `end_session_endpoint`, so the provider ends its own session too, and the next page load
+asks for the password again. While the ID token is live, the provider returns to the host's root, which funcd registers
+with each client it registers. rauthy keeps one such address per client, so a client that serves several hosts, or an
+ID token that has expired, leaves the browser on the provider's page once it has signed out. With a client made by hand,
+or a provider without an `end_session_endpoint`, the provider's own session stays, and the browser goes to `/`.
 
 A session ends when the provider's ID token expires, after 30 minutes with rauthy's default. A page load then signs in
 again; any other call gets 401 `sign in first`, so a form sent after that loses its input.

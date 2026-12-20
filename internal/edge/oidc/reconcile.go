@@ -351,7 +351,10 @@ func (r *Reconciler) upkeep(ctx context.Context, g registrant, d discovery, addr
 	pending := u.rotate > *g.observed
 	// A refused rotation goes again once each supervision period, no faster.
 	rotation := pending && !r.refusedRecently(g)
-	if !stale && !drift && !renamed && !rotation {
+	// A client registered before funcd sent where a sign-out returns gets it once: a read that names none (#1628).
+	unreturning := d.EndSessionEndpoint != "" && len(callbacks) == 1 && info.PostLogoutRedirectURI == "" &&
+		len(info.PostLogoutRedirectURIs) == 0
+	if !stale && !drift && !renamed && !rotation && !unreturning {
 		if token != cur.token {
 			next := *cur
 			next.token = token

@@ -31,7 +31,8 @@ func ContainsDotDot(p string) bool {
 
 // Kept is the path an add-on entry forwards, its base path kept (ADR-0332 Decision 5): a path with a .. segment is
 // refused, and so is a cleaned path outside base or under a private path; the rest goes on cleaned, so another spelling
-// of a private path finds it. A Function's call of an engine checks its path the same way (ADR-0338 Decision 2).
+// of a private path finds it. A Function's call of an engine checks its path the same way (ADR-0338 Decision 2). The
+// request's trailing slash is kept, since an engine can tell /x from /x/: rauthy sends /auth/v1 to /auth/v1/ (#1636).
 func Kept(p, base string, private []string) (string, bool) {
 	if ContainsDotDot(p) {
 		return "", false
@@ -44,6 +45,9 @@ func Kept(p, base string, private []string) (string, bool) {
 		if HasPrefix(clean, pp) {
 			return "", false
 		}
+	}
+	if strings.HasSuffix(p, "/") && clean != "/" {
+		return clean + "/", true
 	}
 	return clean, true
 }

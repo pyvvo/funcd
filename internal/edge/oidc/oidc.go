@@ -397,29 +397,38 @@ type stateData struct {
 // session is the call's session of the provider: the ID token's claims and the token, when the cookie opens and the
 // token's iss, aud and exp hold (ADR-0335 Decision 5).
 func (g *Gate) session(r *http.Request, v *view) (json.RawMessage, string, bool) {
+	payload, token, live, ok := g.sealedSession(r, v)
+	if !ok || !live {
+		return nil, "", false
+	}
+	return payload, token, true
+}
+
+// sealedSession is the call's session cookie of the provider when it opens and its ID token names the provider's
+// issuer and the host's client; live reports whether the token's exp still holds.
+func (g *Gate) sealedSession(r *http.Request, v *view) (payload json.RawMessage, token string, live, ok bool) {
 	name := g.cookieName(sessionCookie, v.providerKey)
 	c, err := r.Cookie(name)
 	if err != nil {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	var s sessionData
-	if plain, ok := g.open(v, name, c.Value); !ok || json.Unmarshal(plain, &s) != nil {
-		return nil, "", false
+	if plain, opened := g.open(v, name, c.Value); !opened || json.Unmarshal(plain, &s) != nil {
+		return nil, "", false, false
 	}
-	payload, err := tokenPayload(s.IDToken)
+	payload, err = tokenPayload(s.IDToken)
 	if err != nil {
-		return nil, "", false
+		return nil, "", false, false
 	}
 	var claims struct {
 		Issuer   string   `json:"iss"`
 		Audience audience `json:"aud"`
 		Expiry   float64  `json:"exp"`
 	}
-	if json.Unmarshal(payload, &claims) != nil || claims.Issuer != v.issuer || !slices.Contains(claims.Audience, v.clientID) ||
-		float64(g.clock.Now().Unix()) >= claims.Expiry {
-		return nil, "", false
+	if json.Unmarshal(payload, &claims) != nil || claims.Issuer != v.issuer || !slices.Contains(claims.Audience, v.clientID) {
+		return nil, "", false, false
 	}
-	return payload, s.IDToken, true
+	return payload, s.IDToken, float64(g.clock.Now().Unix()) < claims.Expiry, true
 }
 
 // audience is a JWT's aud: one string or a list of them.
@@ -867,13 +876,82 @@ func firstPath(p string) string {
 	return p
 }
 
-// logout clears every funcd session cookie the call carries, of either form, and redirects to / (ADR-0335 Decision 3).
+// logout clears every funcd session cookie the call carries, of either form, and redirects to / (ADR-0335 Decision 3),
+// or to the provider's end_session_endpoint when the session is of a client funcd registered (#1628).
 func (g *Gate) logout(w http.ResponseWriter, r *http.Request) {
+	target := g.endSession(r)
 	for _, c := range r.Cookies() {
 		if strings.HasPrefix(strings.TrimPrefix(c.Name, hostPrefix), sessionCookie+".") {
 			http.SetCookie(w, &http.Cookie{Name: c.Name, Path: "/", MaxAge: -1, HttpOnly: true,
 				Secure: strings.HasPrefix(c.Name, hostPrefix), SameSite: http.SameSiteLaxMode})
 		}
 	}
-	http.Redirect(w, r, "/", http.StatusFound)
+	http.Redirect(w, r, target, http.StatusFound)
+}
+
+// endSession is where a sign-out goes once funcd's cookies are cleared, so that the provider ends its own session too
+// (OpenID Connect RP-Initiated Logout 1.0, #1628): the end_session_endpoint of the provider whose session cookie opens
+// for a client funcd registered, with the client and, while the ID token is live, the token as id_token_hint and the
+// host's root as post_logout_redirect_uri when the client serves this host alone, since rauthy's registration holds one
+// such address. Else /: a client made by hand may not list the address.
+func (g *Gate) endSession(r *http.Request) string {
+	ctx := r.Context()
+	pinned, _ := ctx.Value(callerKey{}).(v1.NamespaceName)
+	for _, c := range r.Cookies() {
+		rest, ok := strings.CutPrefix(c.Name, sessionCookie+".")
+		if g.https {
+			rest, ok = strings.CutPrefix(c.Name, hostPrefix+sessionCookie+".")
+		}
+		ns, provider, found := strings.Cut(rest, ".")
+		if !ok || !found || (pinned != "" && v1.NamespaceName(ns) != pinned) {
+			continue
+		}
+		if target := g.endSessionOf(r, v1.NamespaceName(ns), v1.ObjectName(provider)); target != "" {
+			return target
+		}
+	}
+	return "/"
+}
+
+// endSessionOf is the provider's end-session URL for the call's session of one of its registered clients, "" when the
+// session is of none or the provider names no end_session_endpoint.
+func (g *Gate) endSessionOf(r *http.Request, ns v1.NamespaceName, provider v1.ObjectName) string {
+	ctx := r.Context()
+	s, err := read(ctx, g.store, g.addons, ns, provider)
+	if err != nil {
+		return ""
+	}
+	registered := map[v1.ObjectName][]string{}
+	if s.provider.Spec.Client.Registration != nil {
+		registered[""] = s.provider.Status.Callbacks
+	}
+	clients, _ := clientsOf(ctx, g.store, s.provider)
+	for _, c := range clients {
+		registered[c.client.Name] = c.client.Status.Callbacks
+	}
+	for client, callbacks := range registered {
+		v, err := g.load(ctx, ns, provider, client)
+		if err != nil {
+			continue
+		}
+		_, token, live, ok := g.sealedSession(r, v)
+		if !ok {
+			continue
+		}
+		u, err := url.Parse(v.disc.EndSessionEndpoint)
+		if v.disc.EndSessionEndpoint == "" || err != nil {
+			return ""
+		}
+		q := u.Query()
+		q.Set("client_id", v.clientID)
+		if live {
+			q.Set("id_token_hint", token)
+			if back := g.callback(r.Host); slices.Equal(callbacks, []string{back}) {
+				q.Set("post_logout_redirect_uri", postLogoutURI(back))
+			}
+		}
+		u.RawQuery = q.Encode()
+		return u.String()
+	}
+	return ""
 }
