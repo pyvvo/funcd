@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.57.0](https://github.com/pyvvo/funcd/compare/v0.56.0...v0.57.0) (2026-12-20)
+
+
+### Features
+
+* **oidc:** /.auth/logout also ends the provider's session ([8730ffd](https://github.com/pyvvo/funcd/commit/8730ffd57f7778c040048941f3b11cf42b101a85))
+
+
+### Bug Fixes
+
+* **edge:** keep a request's trailing slash when the edge forwards to an add-on engine ([8730ffd](https://github.com/pyvvo/funcd/commit/8730ffd57f7778c040048941f3b11cf42b101a85))
+
 ## [0.56.0](https://github.com/pyvvo/funcd/compare/v0.55.0...v0.56.0) (2026-12-20)
 
 
