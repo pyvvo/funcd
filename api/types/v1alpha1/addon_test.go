@@ -438,3 +438,27 @@ func TestAddonValidateSettings(t *testing.T) {
 	engine(a).Settings[1].Kind = "RAUTHYPASSWORDPOLICY"
 	require.Error(t, a.Validate(), "two settings kinds of one plural")
 }
+
+// ADR-0340 Decision 1, amended 2026-12-20: a settings kind's refs, each a field directly under spec.config, other than
+// the target and the other refs, naming an OIDCClient.
+func TestAddonValidateSettingsRefs(t *testing.T) {
+	withRefs := func(refs ...AddonRef) *Addon {
+		a := rauthyAddon()
+		engine(a).Settings = []AddonSettings{{Kind: "RauthyClientBranding", Target: "spec.config.provider",
+			Function: AddonFunction{Image: "ghcr.io/pyvvo/rauthy-client-branding@" + testDigest}, Refs: refs}}
+		return a
+	}
+	client := AddonRef{Field: "spec.config.client", Kind: KindOIDCClient}
+	require.NoError(t, withRefs(client).Validate())
+	for name, refs := range map[string][]AddonRef{
+		"a nested field":         {{Field: "spec.config.app.client", Kind: KindOIDCClient}},
+		"a field outside config": {{Field: "metadata.name", Kind: KindOIDCClient}},
+		"another kind":           {{Field: "spec.config.client", Kind: KindSecret}},
+		"the target":             {{Field: "spec.config.provider", Kind: KindOIDCClient}},
+		"a field named twice":    {client, client},
+	} {
+		err := withRefs(refs...).Validate()
+		require.Error(t, err, name)
+		require.Equal(t, fault.Invalid, fault.KindOf(err), name)
+	}
+}

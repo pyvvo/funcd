@@ -8,6 +8,8 @@
 - **Amended in place**: 2026-11-25, on the decider's go to merge ADR-0358
   ([#1576](https://github.com/pyvvo/funcd/issues/1576)): the digest names the revision of the Function that answers, not
   the current one, whose workers may still boot beside those that answer (Decision 1)
+- **Amended in place**: 2026-12-20, by the decider on [#1647](https://github.com/pyvvo/funcd/issues/1647): each call sends, with an object, the client ID of the
+  OIDCClient that a ref field of its kind names (ADR-0340 Decision 1), and the digest holds it (Decisions 1 and 2)
 - **Date**: 2026-11-21
 - **Deciders**: green-0-rabbit
 - **Tags**: addons, reconcile, functions
@@ -69,6 +71,10 @@ Experiment 0026 built the loop on rauthy and measured it.
 - `scenario: settings-functions-refused` — *When* an IdentityProvider's `spec.functions` names a kind that its Addon
   does not declare, names one kind twice, or, in an App, names a Function the App does not declare, *Then* it gets 400
   naming the entry, and nothing is stored.
+- `scenario: settings-ref-sent` (amended 2026-12-20) — *Given* a kind whose `refs` name `spec.config.client`, *When*
+  an object names `client: notes`, *Then* each call carries notes's client ID under `refs.client`; before notes
+  exists or holds a client ID the object carries no ref and the target's pass looks again within `refPoll`, and
+  the client ID, once it shows, brings a call that carries it.
 
 ## Scope
 
@@ -116,7 +122,9 @@ state.
    holds each object's name, uid and generation, the target's address and how many times it turned Ready, and the
    revision of the Function that answers, the one whose workers take the calls (ADR-0143) or, while it sleeps, the latest,
    and the alias that binds the target (amended 2026-11-25). The pass requeues the target at the next due time when that
-   comes before its supervision period (ADR-0142).
+   comes before its supervision period (ADR-0142). (amended 2026-12-20) The digest also holds each ref's client ID,
+   and while an OIDCClient that a ref names is missing or holds no client ID, the pass looks again after `refPoll`
+   (5 s): no event of that client wakes the target.
 2. **The call** runs on a goroutine of its own, and its end requeues the target, as an App hook's call does (ADR-0214
    Decision 6); it records no Invocation, and `addons.settingsTimeout` bounds it, not the Function's `spec.timeout`: the
    bound frees the target's step, so the platform sets it, as `sql.callTimeout` bounds a SQL call. Its Function is
@@ -128,6 +136,10 @@ state.
     "target": {"kind": "IdentityProvider", "name": "login", "alias": "idp"},
     "objects": [{"name": "strict", "uid": "7bc5ed56", "generation": 3, "config": {"provider": "login", "lengthMin": 16}}]}
    ```
+
+   (amended 2026-12-20) An object of a kind with `refs` also carries `"refs": {"client": {"clientId": "dyn$…"}}`,
+   one entry per ref field that names an OIDCClient holding a client ID, under the field's name; no other kind's
+   object carries `refs`.
 
    The answer is `{"results": [{"name", "ok", "reason", "message"}]}`, at most 1 MiB, the local API's bound on a
    call's answer (`maxInvokeBytes`); a larger one fails the call. A result for an object not in the list is ignored,
@@ -236,6 +248,12 @@ type SettingsObject struct {
 	UID        v1.UID          `json:"uid"`
 	Generation int64           `json:"generation"`
 	Config     json.RawMessage `json:"config"`
+	Refs       map[string]SettingsRef `json:"refs,omitempty"` // (amended 2026-12-20)
+}
+
+// SettingsRef is what a call sends of an OIDCClient that an object names (amended 2026-12-20).
+type SettingsRef struct {
+	ClientID string `json:"clientId"`
 }
 
 type SettingsReply struct {
@@ -274,6 +292,8 @@ func (i *HTTPInvoker) InvokeReply(ctx context.Context, ns v1.NamespaceName, fn v
   Design model, `just check-specs`. Real platform: a case of the lane `addon-rauthy` with the Function of
   pyvvo/funcd-addons, which applies a policy, repairs a drift at rauthy's API and resends after funcd's restart.
 - Done: `just ci` green, the scenarios and the lane case passing.
+- (amended 2026-12-20) `refs`: `AddonRef` in `api/types/v1alpha1`, the resolution and the digest in
+  `internal/services/addon`, `TestScenarioSettingsRefSent`, and rauthy's RauthyClientBranding in pyvvo/funcd-addons.
 
 ## Review checklist
 
@@ -285,6 +305,8 @@ func (i *HTTPInvoker) InvokeReply(ctx context.Context, ns v1.NamespaceName, fn v
       its Function for that target only.
 - [ ] A start sends each target's list again; nothing about the calls is stored.
 - [ ] `addons.settingsTimeout` is a config key; the reasons of Decision 4 are each tested.
+- [ ] (amended 2026-12-20) Only a kind with `refs` sends `refs`; a missing client sends no ref and the pass looks
+      again within `refPoll`.
 
 ## Consequences
 

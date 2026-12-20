@@ -343,6 +343,21 @@ components:
       required:
         - path
       type: object
+    AddonRef:
+      additionalProperties: false
+      properties:
+        field:
+          description: The string field directly under spec.config that names the object, such as spec.config.client.
+          type: string
+        kind:
+          description: The kind it names; an OIDCClient sends its clientId.
+          enum:
+            - OIDCClient
+          type: string
+      required:
+        - field
+        - kind
+      type: object
     AddonRestore:
       additionalProperties: false
       properties:
@@ -462,6 +477,13 @@ components:
         kind:
           description: The settings kind, a kind name as the Addon's kind is, served at its plural.
           type: string
+        refs:
+          description: "Fields directly under spec.config that name an object of funcd's in the object's namespace. Each call sends what funcd knows of the named object with the object, under refs and the field's name: an OIDCClient's clientId."
+          items:
+            $ref: "#/components/schemas/AddonRef"
+          type:
+            - array
+            - "null"
         resync:
           description: How often funcd sends a target's objects again with no change, from 1s to 24h; unset is 10m.
           pattern: ^([0-9]+h([0-9]+m)?([0-9]+s)?([0-9]+ms)?|[0-9]+m([0-9]+s)?([0-9]+ms)?|[0-9]+s([0-9]+ms)?|[0-9]+ms)$

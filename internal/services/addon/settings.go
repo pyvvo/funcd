@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -50,7 +51,19 @@ type SettingsObject struct {
 	UID        v1.UID          `json:"uid"`
 	Generation int64           `json:"generation"`
 	Config     json.RawMessage `json:"config"`
+	// Refs holds what funcd knows of each object that a ref field of the kind names, under the field's name: sent only
+	// for a named object that has it (ADR-0341 Decision 2, amended 2026-12-20).
+	Refs map[string]SettingsRef `json:"refs,omitempty"`
 }
+
+// SettingsRef is what a call sends of an OIDCClient that a settings object names: the client ID it holds.
+type SettingsRef struct {
+	ClientID string `json:"clientId"`
+}
+
+// refPoll is how soon a target's pass looks again while an OIDCClient that an object names is missing or holds no client
+// ID yet: no event of that client wakes the target's pass, and the call it brings waits for the client ID.
+const refPoll = 5 * time.Second
 
 // SettingsReply is the Function's answer.
 type SettingsReply struct {
@@ -330,7 +343,14 @@ func (r *Reconciler) syncSettings(ctx context.Context, a *v1.Addon, rev *v1.Addo
 			continue
 		}
 		key := settingsKey{o.Namespace, o.Name, st.Kind}
-		digest := settingsDigest(epoch, o.Status.Address, fn, alias, objs)
+		refs, pending, err := r.settingsRefs(ctx, o.Namespace, st, objs)
+		if err != nil {
+			return 0, err
+		}
+		if pending && (next == 0 || refPoll < next) {
+			next = refPoll
+		}
+		digest := settingsDigest(epoch, o.Status.Address, fn, alias, objs, refs)
 		if created && len(objs) == 0 && r.settled(key, digest) {
 			r.forgetCalls(key)
 			if err := r.deleteFunction(ctx, fn); err != nil {
@@ -346,7 +366,7 @@ func (r *Reconciler) syncSettings(ctx context.Context, a *v1.Addon, rev *v1.Addo
 			call := SettingsCall{Kind: st.Kind, Cause: cause, Target: SettingsTarget{Kind: a.Spec.Kind(), Name: o.Name, Alias: alias},
 				Objects: make([]SettingsObject, len(objs))}
 			for j, so := range objs {
-				call.Objects[j] = SettingsObject{Name: so.Name, UID: so.UID, Generation: so.Generation, Config: configOf(so)}
+				call.Objects[j] = SettingsObject{Name: so.Name, UID: so.UID, Generation: so.Generation, Config: configOf(so), Refs: refs[so.Name]}
 			}
 			r.startCall(ctx, key, fn.Name, call, objs, digest, st.EffectiveResync())
 		}
@@ -374,15 +394,55 @@ func targetObjects(items []v1.Object, st *v1.AddonSettings, target v1.ObjectName
 }
 
 // settingsDigest names what a call sends (Decision 1): the target's address and how many times it turned Ready, the
-// Function, the revision that answers and the alias that binds the target, and each object's name, uid and generation.
-// The Function's uid tells a Function created again from the one it replaced.
-func settingsDigest(epoch int, address string, fn *v1.Function, alias string, objs []*v1.AddonObject) string {
+// Function, the revision that answers and the alias that binds the target, and each object's name, uid, generation and
+// refs. The Function's uid tells a Function created again from the one it replaced.
+func settingsDigest(epoch int, address string, fn *v1.Function, alias string, objs []*v1.AddonObject,
+	refs map[v1.ObjectName]map[string]SettingsRef) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d|%s|%s|%s|%s|%s", epoch, address, fn.Name, fn.UID, answering(fn), alias)
 	for _, o := range objs {
 		fmt.Fprintf(&b, "|%s:%s:%d", o.Name, o.UID, o.Generation)
+		for _, field := range slices.Sorted(maps.Keys(refs[o.Name])) {
+			fmt.Fprintf(&b, ":%s=%s", field, refs[o.Name][field].ClientID)
+		}
 	}
 	return b.String()
+}
+
+// settingsRefs are, by object, what funcd knows of the OIDCClients that the objects' ref fields name in ns (ADR-0341
+// Decisions 1 and 2, amended 2026-12-20), and whether one named is missing or holds no client ID yet, which leaves its ref out.
+func (r *Reconciler) settingsRefs(ctx context.Context, ns v1.NamespaceName, st *v1.AddonSettings,
+	objs []*v1.AddonObject) (map[v1.ObjectName]map[string]SettingsRef, bool, error) {
+	const op = "services.addon.settingsRefs"
+	out, pending := map[v1.ObjectName]map[string]SettingsRef{}, false
+	for _, so := range objs {
+		for _, ref := range st.Refs {
+			raw, ok := FieldOf(so, ref.Field)
+			var name string
+			if !ok || json.Unmarshal(raw, &name) != nil || name == "" {
+				continue
+			}
+			obj, err := r.store.Get(ctx, v1.KindOIDCClient.GVK(), ns, v1.ObjectName(name))
+			if fault.KindOf(err) == fault.NotFound {
+				pending = true
+				continue
+			}
+			if err != nil {
+				return nil, false, fault.Wrapf(err, fault.KindOf(err), op, "read OIDCClient %s/%s", ns, name)
+			}
+			c, _ := obj.(*v1.OIDCClient)
+			if c == nil || c.Status.ClientID == "" {
+				pending = true
+				continue
+			}
+			segs, _ := v1.ConfigField(ref.Field)
+			if out[so.Name] == nil {
+				out[so.Name] = map[string]SettingsRef{}
+			}
+			out[so.Name][segs[0]] = SettingsRef{ClientID: c.Status.ClientID}
+		}
+	}
+	return out, pending, nil
 }
 
 // answering is the revision of fn that a call reaches: the one whose workers take the calls, or while it sleeps the latest
