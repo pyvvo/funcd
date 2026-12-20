@@ -119,3 +119,15 @@ func TestOidcRegisteredClientGainsItsSignOutAddressOnce(t *testing.T) {
 	h.pass(sso)
 	require.Equal(t, updates+1, h.idp.Calls(oidcprovider.OpUpdate), "a read that names it triggers nothing")
 }
+
+// A host that the browser names with its port, as funcdctl dev's localhost:8789, returns to its root after a sign-out:
+// the callback the check compares is built from the host without its port, as the sign-in builds it.
+func TestOidcLogoutReturnsOnAHostNamedWithItsPort(t *testing.T) {
+	t.Parallel()
+	h := registeredHarness(t, oidcprovider.Options{})
+	h.registered()
+	h.signsIn()
+	q := h.logoutOn(appHost + ":8443").Query()
+	require.Equal(t, appRoot, q.Get("post_logout_redirect_uri"))
+	require.NotEmpty(t, q.Get("id_token_hint"))
+}

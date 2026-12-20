@@ -946,7 +946,7 @@ func (g *Gate) endSessionOf(r *http.Request, ns v1.NamespaceName, provider v1.Ob
 		q.Set("client_id", v.clientID)
 		if live {
 			q.Set("id_token_hint", token)
-			if back := g.callback(r.Host); slices.Equal(callbacks, []string{back}) {
+			if back := g.callback(host(r)); slices.Equal(callbacks, []string{back}) {
 				q.Set("post_logout_redirect_uri", postLogoutURI(back))
 			}
 		}
