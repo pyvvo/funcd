@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.56.0](https://github.com/pyvvo/funcd/compare/v0.55.0...v0.56.0) (2026-12-20)
+
+
+### Features
+
+* **oidc:** an App declares its own sign-in client, which its Routes name (ADR-0376) ([#1635](https://github.com/pyvvo/funcd/issues/1635)) ([c87e8d9](https://github.com/pyvvo/funcd/commit/c87e8d957c6302bdd04b193575d7e55e85dfee4a))
+* **oidc:** funcd generates an OIDCProvider's session key when none is set (ADR-0375) ([#1633](https://github.com/pyvvo/funcd/issues/1633)) ([43bb84a](https://github.com/pyvvo/funcd/commit/43bb84a4333293d910256eb8cf916a24653ec7f9))
+
 ## [0.55.0](https://github.com/pyvvo/funcd/compare/v0.54.0...v0.55.0) (2026-11-27)
 
 
