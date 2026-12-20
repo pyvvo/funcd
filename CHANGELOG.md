@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.57.1](https://github.com/pyvvo/funcd/compare/v0.57.0...v0.57.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **oidc:** a sign-out returns to a host named with its port ([#1639](https://github.com/pyvvo/funcd/issues/1639)) ([229d04a](https://github.com/pyvvo/funcd/commit/229d04a5be7a50f01af5b0a9b860a87fcc24fc14))
+
 ## [0.57.0](https://github.com/pyvvo/funcd/compare/v0.56.0...v0.57.0) (2026-12-20)
 
 
