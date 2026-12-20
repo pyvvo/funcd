@@ -19,6 +19,9 @@
 - **Superseded in part by**: [ADR-0377](0377-the-edge-ends-a-session-the-provider-signs-out.md) (2026-12-20) — Decision 1 (the kind gains
   `revocationsFunction`), Decision 5 (a session read also checks the revocations) and Decision 10 (the 503 also
   while a provider's kept revocations are not read back, and the reason `RevocationsFunctionNotFound`)
+- **Superseded in part by**: [ADR-0378](0378-an-app-asks-the-edge-for-a-fresh-sign-in.md) (2026-12-20) — Decision 3
+  (`/.auth/` gains `login`) and Decision 4 (a sign-in may ask the provider for a fresh authentication, and the callback
+  then checks `auth_time`)
 - **Date**: 2026-11-19
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, auth, oidc, shims

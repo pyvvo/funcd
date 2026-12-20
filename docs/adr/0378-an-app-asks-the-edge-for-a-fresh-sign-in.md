@@ -1,6 +1,7 @@
 # ADR-0378: An App asks the edge for a fresh sign-in at the provider
 
-- **Status**: Proposed (2026-12-20), not judged yet
+- **Status**: Accepted (2026-12-20), by the decider after the brief, with `max_age` from 0 to 86400 and `authTimeSkew`
+  60 s as proposed; not judged by an independent judge, at the decider's word of no subagent; Proposed (2026-12-20)
 - **Date**: 2026-12-20
 - **Deciders**: green-0-rabbit
 - **Tags**: edge, auth, oidc, apps
