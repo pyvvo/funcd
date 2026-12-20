@@ -5,7 +5,8 @@
 // The Gate answers a call on an oidc stance: a session cookie or, with spec.audiences, a Bearer token of the provider
 // signs it in with the four principal headers set; a call that is not signed in is redirected to the provider, refused
 // 401 or allowed. It keeps no session on the server: the state and session cookies are sealed with the provider's
-// SESSION_KEY, and it caches only the provider's discovery and signing keys.
+// SESSION_KEY, and it caches only the provider's discovery and signing keys, and in memory the sessions a provider
+// signed out through Back-Channel Logout, which a revocations Function keeps across restarts (ADR-0377, F282).
 package oidc
 
 import (
@@ -73,13 +74,15 @@ const (
 // scopes are what the sign-in asks the provider for (ADR-0335 Decision 4).
 func scopes() []string { return []string{oidc.ScopeOpenID, "profile", "email"} }
 
-// Deps configures the Gate (ADR-0335 Contracts); Addons reaches an add-on object's engine address, nil meaning none.
+// Deps configures the Gate (ADR-0335 Contracts); Addons reaches an add-on object's engine address, nil meaning none, and
+// Revocations calls a provider's revocations Function, nil meaning none can be (ADR-0377 Decision 6).
 type Deps struct {
 	Store       store.Store              // OIDCProviders and their Secrets
 	CallbackURL func(host string) string // Decision 9
 	HTTPS       bool                     // Decision 9: Secure __Host- cookies
 	BackChannel http.RoundTripper        // nil: Decision 7's
 	Addons      Addons                   // the add-on objects a provider's spec.addon names (ADR-0332)
+	Revocations FunctionCaller           // a provider's spec.revocationsFunction (ADR-0377)
 	Logger      *slog.Logger
 }
 
@@ -92,6 +95,8 @@ type Gate struct {
 	back     backChannel
 	log      *slog.Logger
 	clock    clock.Clock
+
+	revocations *revocations
 
 	mu     sync.Mutex
 	views  map[providerKey]*view
@@ -124,6 +129,8 @@ type view struct {
 	oidcClient v1.ObjectName
 	clientID   string
 	secret     string
+	// revocationsFn is the provider's spec.revocationsFunction (ADR-0377 Decision 6).
+	revocationsFn v1.ObjectName
 }
 
 func (v *view) signer() signer { return signer{v.providerKey, v.oidcClient} }
@@ -144,6 +151,11 @@ func New(d Deps) *Gate {
 	if g.addons == nil {
 		g.addons = noAddons{}
 	}
+	var kept RevocationStore
+	if d.Revocations != nil {
+		kept = functionStore{store: d.Store, caller: d.Revocations}
+	}
+	g.revocations = newRevocations(kept)
 	if g.log == nil {
 		g.log = slog.Default()
 	}
@@ -165,12 +177,19 @@ func (g *Gate) Serve(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName
 		return false
 	}
 	if claims, idToken, ok := g.session(r, v); ok {
-		if !safeMethod(r.Method) && !sameOrigin(r, g.scheme()) {
-			fault.WriteProblem(w, fault.Forbiddenf(op, "a %s with a session must come from the host's own origin", r.Method))
+		revoked, err := g.revoked(ctx, v, claims)
+		if err != nil {
+			g.unavailable(ctx, w, v.signer(), err)
 			return false
 		}
-		signIn(r, a.Provider, claims, idToken)
-		return true
+		if !revoked {
+			if !safeMethod(r.Method) && !sameOrigin(r, g.scheme()) {
+				fault.WriteProblem(w, fault.Forbiddenf(op, "a %s with a session must come from the host's own origin", r.Method))
+				return false
+			}
+			signIn(r, a.Provider, claims, idToken)
+			return true
+		}
 	}
 	if token, ok := bearer(r); ok && len(v.audiences) > 0 {
 		claims, err := g.verifyBearer(ctx, v, token)
@@ -197,13 +216,16 @@ func (g *Gate) Serve(w http.ResponseWriter, r *http.Request, ns v1.NamespaceName
 	return false
 }
 
-// Auth answers a path under /.auth/, on any host: the callback, the logout, else 404.
+// Auth answers a path under /.auth/, on any host: the callback, the logout, the back-channel logout (ADR-0377), else
+// 404.
 func (g *Gate) Auth(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case callbackPath:
 		g.signInCallback(w, r)
 	case logoutPath:
 		g.logout(w, r)
+	case backchannelLogoutPath:
+		g.backchannelLogout(w, r)
 	default:
 		fault.WriteProblem(w, fault.NotFoundf(op, "no route for %q", r.URL.Path))
 	}
@@ -253,7 +275,8 @@ func (g *Gate) load(ctx context.Context, ns v1.NamespaceName, name, client v1.Ob
 	cached := g.views[k]
 	g.mu.Unlock()
 	v := &view{providerKey: k, stamp: st, issuer: s.provider.Spec.Issuer, audiences: s.provider.Spec.Audiences,
-		address: address, client: g.back.client(address), sessionKey: key, oidcClient: client, clientID: id, secret: secret}
+		address: address, client: g.back.client(address), sessionKey: key, oidcClient: client, clientID: id, secret: secret,
+		revocationsFn: s.provider.Spec.RevocationsFunction}
 	if cached != nil && cached.stamp == st {
 		v.disc, v.keys = cached.disc, cached.keys
 	} else {
@@ -402,6 +425,22 @@ func (g *Gate) session(r *http.Request, v *view) (json.RawMessage, string, bool)
 		return nil, "", false
 	}
 	return payload, token, true
+}
+
+// revoked reports whether the session's ID token names a session its provider signed out, its sid or its subject before
+// a cutoff, after the provider's kept records are read back (ADR-0377 Decisions 4 and 7); an error is a read-back that
+// failed, which the call answers 503.
+func (g *Gate) revoked(ctx context.Context, v *view, payload json.RawMessage) (bool, error) {
+	if err := g.revocations.ready(ctx, v.providerKey, v.revocationsFn, g.clock.Now); err != nil {
+		return false, err
+	}
+	var c struct {
+		SID      string  `json:"sid"`
+		Subject  string  `json:"sub"`
+		IssuedAt float64 `json:"iat"`
+	}
+	_ = json.Unmarshal(payload, &c)
+	return g.revocations.revoked(v.providerKey, c.SID, c.Subject, unixTime(c.IssuedAt), g.clock.Now()), nil
 }
 
 // sealedSession is the call's session cookie of the provider when it opens and its ID token names the provider's

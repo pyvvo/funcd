@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -38,13 +39,18 @@ const (
 	ReasonRotationRefused    = "RotationRefused"
 )
 
+// ReasonRevocationsFunctionNotFound holds a provider not Ready while its spec.revocationsFunction names no Function of
+// its namespace, after ADR-0335 Decision 10's reasons and the client's (ADR-0377 Decision 6).
+const ReasonRevocationsFunctionNotFound = "RevocationsFunctionNotFound"
+
 // ReasonProviderNotReady holds an OIDCClient back, Pending, while its provider fails one of ADR-0335 Decision 10's checks
 // other than ClientSecretMissing; the message names the check (ADR-0376 Decision 5).
 const ReasonProviderNotReady = "ProviderNotReady"
 
 // ReconcilerDeps configures the OIDCProvider reconciler (ADR-0336 Contracts). Client reaches a provider outside funcd
 // (nil: ADR-0335 Decision 7's back channel); an add-on engine is reached at its own address. BaseDomain names the
-// namespace hosts (ADR-0240), Addons the add-on objects (nil: none).
+// namespace hosts (ADR-0240), Addons the add-on objects (nil: none). EngineEdge is the base URL an add-on engine reaches
+// the edge at, "" when none does (ADR-0377 Decision 5); nil is none.
 type ReconcilerDeps struct {
 	Store             store.Store
 	CallbackURL       func(host string) string
@@ -53,6 +59,7 @@ type ReconcilerDeps struct {
 	SupervisionPeriod time.Duration
 	BaseDomain        string
 	Addons            Addons
+	EngineEdge        func() string
 	Logger            *slog.Logger
 }
 
@@ -66,6 +73,7 @@ type Reconciler struct {
 	period   time.Duration
 	base     string
 	addons   Addons
+	engine   func() string
 	log      *slog.Logger
 	clock    clock.Clock
 
@@ -76,7 +84,7 @@ type Reconciler struct {
 // NewReconciler builds the reconciler.
 func NewReconciler(d ReconcilerDeps) *Reconciler {
 	r := &Reconciler{store: d.Store, callback: d.CallbackURL, back: newBackChannel(nil), held: d.Held, period: d.SupervisionPeriod,
-		base: d.BaseDomain, addons: d.Addons, log: d.Logger, clock: clock.System(), refused: map[v1.ObjectRef]time.Time{}}
+		base: d.BaseDomain, addons: d.Addons, engine: d.EngineEdge, log: d.Logger, clock: clock.System(), refused: map[v1.ObjectRef]time.Time{}}
 	if d.Client != nil {
 		r.back.global = d.Client
 	}
@@ -88,6 +96,9 @@ func NewReconciler(d ReconcilerDeps) *Reconciler {
 	}
 	if r.addons == nil {
 		r.addons = noAddons{}
+	}
+	if r.engine == nil {
+		r.engine = func() string { return "" }
 	}
 	if r.log == nil {
 		r.log = slog.Default()
@@ -189,9 +200,29 @@ func (r *Reconciler) pass(ctx context.Context, s *source) error {
 		p.Status.ClientID = id
 		ready(p)
 		p.Status.Conditions = slices.DeleteFunc(p.Status.Conditions, func(c v1.Condition) bool { return c.Type == v1.ConditionClientSynced })
+		return r.revocationsFunction(ctx, p)
+	}
+	if err := r.upkeep(ctx, providerRegistrant(p, s.client), d, address, c); err != nil {
+		return err
+	}
+	return r.revocationsFunction(ctx, p)
+}
+
+// revocationsFunction sets Ready=False with RevocationsFunctionNotFound while spec.revocationsFunction names no Function
+// of the provider's namespace, unless an earlier check already failed (ADR-0377 Decision 6).
+func (r *Reconciler) revocationsFunction(ctx context.Context, p *v1.OIDCProvider) error {
+	name := p.Spec.RevocationsFunction
+	if c, ok := p.Status.Conditions.Get(condReady); name == "" || ok && c.Status == v1.ConditionFalse {
 		return nil
 	}
-	return r.upkeep(ctx, providerRegistrant(p, s.client), d, address, c)
+	_, err := r.store.Get(ctx, v1.KindFunction.GVK(), p.Namespace, name)
+	switch {
+	case fault.KindOf(err) == fault.NotFound:
+		notReady(p, ReasonRevocationsFunctionNotFound, fmt.Sprintf("spec.revocationsFunction %q names no Function of namespace %s", name, p.Namespace))
+	case err != nil:
+		return fault.Wrapf(err, fault.KindOf(err), "oidc.revocationsFunction", "get Function %s/%s", p.Namespace, name)
+	}
+	return nil
 }
 
 // clientPass runs ADR-0336 Decisions 2 to 4, 6 and 7 for an OIDCClient, after its provider's checks: a missing provider
@@ -293,7 +324,8 @@ func (g registrant) notOwned() string {
 	return fmt.Sprintf("the Secret %q exists and funcd did not write it for this %s; it is left alone", g.secretName, g.noun())
 }
 
-// upkeepPass is one pass's inputs: the callbacks and rotate it read at its start (ADR-0336 Decision 3).
+// upkeepPass is one pass's inputs: the callbacks and rotate it read at its start (ADR-0336 Decision 3), and where the
+// client's logout tokens go, "" for nowhere (ADR-0377 Decision 5).
 type upkeepPass struct {
 	g         registrant
 	d         discovery
@@ -301,6 +333,23 @@ type upkeepPass struct {
 	client    *http.Client
 	callbacks []string
 	rotate    int64
+	logout    string
+}
+
+// logoutURI is where a client's logout tokens go (ADR-0377 Decision 5): with discovery's backchannel_logout_supported,
+// the edge an add-on engine reaches, which is none where its engine reaches nothing, else the first callback's origin.
+func (r *Reconciler) logoutURI(d discovery, address string, callbacks []string) string {
+	if !d.BackchannelLogoutSupported || len(callbacks) == 0 {
+		return ""
+	}
+	if address != "" {
+		base := r.engine()
+		if base == "" {
+			return ""
+		}
+		return strings.TrimSuffix(base, "/") + backchannelLogoutPath
+	}
+	return strings.TrimSuffix(callbacks[0], callbackPath) + backchannelLogoutPath
 }
 
 // upkeep registers or keeps g's client (ADR-0336 Decisions 2, 3 and 7).
@@ -309,7 +358,8 @@ func (r *Reconciler) upkeep(ctx context.Context, g registrant, d discovery, addr
 	if err != nil {
 		return err
 	}
-	u := upkeepPass{g: g, d: d, address: address, client: c, callbacks: callbacks, rotate: g.rotate}
+	u := upkeepPass{g: g, d: d, address: address, client: c, callbacks: callbacks, rotate: g.rotate,
+		logout: r.logoutURI(d, address, callbacks)}
 	if g.secret != nil && !ownedstore.Marked(g.secret.OwnerReferences, g.owner) {
 		notReady(g.owner, ReasonSecretNotOwned, g.notOwned())
 		return nil
@@ -354,7 +404,9 @@ func (r *Reconciler) upkeep(ctx context.Context, g registrant, d discovery, addr
 	// A client registered before funcd sent where a sign-out returns gets it once: a read that names none (#1628).
 	unreturning := d.EndSessionEndpoint != "" && len(callbacks) == 1 && info.PostLogoutRedirectURI == "" &&
 		len(info.PostLogoutRedirectURIs) == 0
-	if !stale && !drift && !renamed && !rotation && !unreturning {
+	// A read whose logout URI is not the wanted one gets it: a new port after a start, a removed host (ADR-0377 Decision 5).
+	relogout := info.BackchannelLogoutURI != u.logout
+	if !stale && !drift && !renamed && !rotation && !unreturning && !relogout {
 		if token != cur.token {
 			next := *cur
 			next.token = token
@@ -376,7 +428,7 @@ func (r *Reconciler) upkeep(ctx context.Context, g registrant, d discovery, addr
 // whose answer keeps the stored secret is RotationRefused, and a gone client is registered again.
 func (r *Reconciler) update(ctx context.Context, u upkeepPass, cur stored, uri, token string) error {
 	g := u.g
-	body := metadata(g.clientName, u.callbacks, u.d.authMethod())
+	body := metadata(g.clientName, u.callbacks, u.d.authMethod(), u.logout)
 	body.ClientID = cur.id
 	info, status, err := register(ctx, u.client, http.MethodPut, uri, token, &body)
 	switch {
@@ -443,7 +495,7 @@ func (r *Reconciler) registerNew(ctx context.Context, u upkeepPass, why string) 
 	if err != nil {
 		return fail(err.Error())
 	}
-	body := metadata(g.clientName, u.callbacks, u.d.authMethod())
+	body := metadata(g.clientName, u.callbacks, u.d.authMethod(), u.logout)
 	info, _, err := register(ctx, u.client, http.MethodPost, endpoint, token, &body)
 	if err != nil {
 		return fail("the client could not be registered: " + err.Error())

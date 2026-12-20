@@ -63,14 +63,16 @@ func (noAddons) List(context.Context, v1.NamespaceName) ([]AddonObject, error) {
 // discovery is what the gate and the reconciler read of a provider's discovery document (OpenID Connect Discovery 1.0
 // §3).
 type discovery struct {
-	Issuer                string   `json:"issuer"`
-	AuthorizationEndpoint string   `json:"authorization_endpoint"`
-	TokenEndpoint         string   `json:"token_endpoint"`
-	JWKSURI               string   `json:"jwks_uri"`
-	RegistrationEndpoint  string   `json:"registration_endpoint"`
-	EndSessionEndpoint    string   `json:"end_session_endpoint"`
-	SigningAlgs           []string `json:"id_token_signing_alg_values_supported"`
-	AuthMethods           []string `json:"token_endpoint_auth_methods_supported"`
+	Issuer                string `json:"issuer"`
+	AuthorizationEndpoint string `json:"authorization_endpoint"`
+	TokenEndpoint         string `json:"token_endpoint"`
+	JWKSURI               string `json:"jwks_uri"`
+	RegistrationEndpoint  string `json:"registration_endpoint"`
+	EndSessionEndpoint    string `json:"end_session_endpoint"`
+	// BackchannelLogoutSupported says the provider sends logout tokens (Back-Channel Logout 1.0 §2.1, ADR-0377).
+	BackchannelLogoutSupported bool     `json:"backchannel_logout_supported"`
+	SigningAlgs                []string `json:"id_token_signing_alg_values_supported"`
+	AuthMethods                []string `json:"token_endpoint_auth_methods_supported"`
 }
 
 // checkError is a failed check of ADR-0335 Decision 10: its reason and a message that names no Secret value.

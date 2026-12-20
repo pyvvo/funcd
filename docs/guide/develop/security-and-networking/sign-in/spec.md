@@ -22,6 +22,7 @@ This page lists the spec and status fields of OIDCProvider and OIDCClient, each 
 | `audiences` | array of string values | The aud values a Bearer token may carry to sign a call in. Empty, the default, means that a Bearer token signs nobody in. |
 | `client` | object, [`OIDCProvider.spec.client`](#oidcproviderspecclient), required | The sign-in client: set exactly one of registration, a client funcd registers at the provider, and credentialsSecret, a client made by hand. |
 | `issuer` | string, required | The provider's issuer URL, as its discovery document names it and as browsers reach it. Without addon, funcd reads the discovery document and every endpoint it names over https only, at addresses reachable from the internet; with addon, at the add-on engine's own address. |
+| `revocationsFunction` | string, a DNS-1123 label | A Function of the namespace that keeps the provider's back-channel logouts, so a restart keeps them: the edge sends it each one and reads them back after a start, before the first session read. Unset, a restart forgets them. |
 | `sessionSecret` | string, a DNS-1123 label | A Secret of the namespace whose SESSION_KEY holds 32 random bytes, the key that seals the sign-in cookies; unset, funcd generates the key into a Secret it owns, &lt;name&gt;-session. A new key ends every session of the provider. |
 
 ### `OIDCProvider.spec.client`

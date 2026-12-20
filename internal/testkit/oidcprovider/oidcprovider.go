@@ -1,7 +1,8 @@
 // Package oidcprovider is an OpenID Connect provider for tests (ADR-0335, ADR-0336): discovery, the authorization code
 // flow with PKCE, ID tokens signed with RS256 or EdDSA, its keys, and client registration (RFC 7591) with its upkeep
 // (RFC 7592). A test signs a user in, mints a token, rotates the keys, refuses a call, keeps a secret on an update,
-// purges every client, and snapshots and restores the clients as a Backup and a Restore of the engine would.
+// purges every client, and snapshots and restores the clients as a Backup and a Restore of the engine would. With
+// BackchannelLogout it signs its ID tokens with a session ID and mints logout tokens (Back-Channel Logout 1.0, ADR-0377).
 package oidcprovider
 
 import (
@@ -66,6 +67,8 @@ type Options struct {
 	// NoEndSession leaves end_session_endpoint out of the discovery document, as a provider without RP-Initiated
 	// Logout does.
 	NoEndSession bool
+	// BackchannelLogout advertises backchannel_logout_supported and puts a sid in the ID tokens, as rauthy does.
+	BackchannelLogout bool
 }
 
 // Claims are an ID token's claims.
@@ -81,6 +84,7 @@ type Claims struct {
 	PreferredUsername string   `json:"preferred_username,omitempty"`
 	Email             string   `json:"email,omitempty"`
 	Padding           string   `json:"padding,omitempty"`
+	SessionID         string   `json:"sid,omitempty"`
 }
 
 // Client is a client the provider knows.
@@ -95,7 +99,29 @@ type Client struct {
 	Name              string   `json:"client_name,omitempty"`
 	// PostLogoutRedirectURI is the one address rauthy's registration keeps of where a sign-out returns.
 	PostLogoutRedirectURI string `json:"post_logout_redirect_uri,omitempty"`
+	// BackchannelLogoutURI and BackchannelLogoutSessionRequired are where its logout tokens go, with a sid.
+	BackchannelLogoutURI             string `json:"backchannel_logout_uri,omitempty"`
+	BackchannelLogoutSessionRequired bool   `json:"backchannel_logout_session_required,omitempty"`
 }
+
+// LogoutEvent is the events member of a logout token.
+const LogoutEvent = "http://schemas.openid.net/event/backchannel-logout"
+
+// LogoutClaims are a logout token's claims (Back-Channel Logout 1.0 §2.4).
+type LogoutClaims struct {
+	Issuer    string                     `json:"iss,omitempty"`
+	Audience  []string                   `json:"aud,omitempty"`
+	IssuedAt  int64                      `json:"iat,omitempty"`
+	Expiry    int64                      `json:"exp,omitempty"`
+	JTI       string                     `json:"jti,omitempty"`
+	Events    map[string]json.RawMessage `json:"events,omitempty"`
+	Subject   string                     `json:"sub,omitempty"`
+	SessionID string                     `json:"sid,omitempty"`
+	Nonce     string                     `json:"nonce,omitempty"`
+}
+
+// logoutTTL is how long a logout token lives, as rauthy's default token_lifetime.
+const logoutTTL = 30 * time.Second
 
 // Snapshot is the provider's clients at one time.
 type Snapshot map[string]Client
@@ -132,6 +158,7 @@ type Provider struct {
 	idTokenEdit func(*Claims)
 	beforeToken func()
 	sequence    int
+	session     string
 }
 
 // New starts the provider; the test's cleanup stops it.
@@ -139,7 +166,8 @@ func New(t testing.TB, opts Options) *Provider {
 	t.Helper()
 	p := &Provider{t: t, opts: opts, signWith: RS256, clients: map[string]Client{}, codes: map[string]grant{},
 		refuse: map[string]int{}, calls: map[string]int{},
-		user: Claims{Subject: "user-1", Name: "Ada Lovelace", PreferredUsername: "ada", Email: "ada@example.com"}}
+		user:    Claims{Subject: "user-1", Name: "Ada Lovelace", PreferredUsername: "ada", Email: "ada@example.com"},
+		session: random()}
 	p.AddKey(RS256)
 	p.AddKey(EdDSA)
 	mux := http.NewServeMux()
@@ -205,6 +233,45 @@ func (p *Provider) KeepSecretOnUpdate(keep bool) { p.mu.Lock(); p.keepSecret = k
 // MaskSecretOnRead makes a read answer the secret masked.
 func (p *Provider) MaskSecretOnRead(mask bool) { p.mu.Lock(); p.maskOnRead = mask; p.mu.Unlock() }
 
+// SessionID is the session the ID tokens name from now on, with BackchannelLogout.
+func (p *Provider) SessionID() string { p.mu.Lock(); defer p.mu.Unlock(); return p.session }
+
+// NewSession starts another session, as a sign-in with credentials after a logout does; it returns its ID.
+func (p *Provider) NewSession() string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.session = random()
+	return p.session
+}
+
+// LogoutClaims are a valid logout token's claims for client: the user's subject, the current session, issued now.
+func (p *Provider) LogoutClaims(client string) LogoutClaims {
+	p.mu.Lock()
+	sub, sid := p.user.Subject, p.session
+	p.mu.Unlock()
+	now := time.Now()
+	return LogoutClaims{Issuer: p.issuer, Audience: []string{client}, IssuedAt: now.Unix(), Expiry: now.Add(logoutTTL).Unix(),
+		JTI: random(), Events: map[string]json.RawMessage{LogoutEvent: json.RawMessage(`{}`)}, Subject: sub, SessionID: sid}
+}
+
+// LogoutToken signs a logout token's claims with the newest key of alg, typed logout+jwt.
+func (p *Provider) LogoutToken(alg jose.SignatureAlgorithm, c LogoutClaims) string {
+	p.t.Helper()
+	return p.signJSON(p.newest(alg), "logout+jwt", c)
+}
+
+// LogoutTokenWithForeignKey signs a logout token's claims with a key the provider does not publish, under the kid of one
+// it does.
+func (p *Provider) LogoutTokenWithForeignKey(c LogoutClaims) string {
+	p.t.Helper()
+	foreign, err := rsa.GenerateKey(rand.Reader, rsaBits)
+	require.NoError(p.t, err)
+	p.mu.Lock()
+	kid := p.keys[0].kid
+	p.mu.Unlock()
+	return p.signJSON(key{kid: kid, alg: RS256, signer: foreign}, "logout+jwt", c)
+}
+
 // Calls is how many calls of op the provider answered or refused.
 func (p *Provider) Calls(op string) int { p.mu.Lock(); defer p.mu.Unlock(); return p.calls[op] }
 
@@ -250,6 +317,12 @@ func (p *Provider) AddKey(alg jose.SignatureAlgorithm) string {
 // Token signs claims with the newest key of alg.
 func (p *Provider) Token(alg jose.SignatureAlgorithm, c Claims) string {
 	p.t.Helper()
+	return p.sign(p.newest(alg), c)
+}
+
+// newest is the newest key of alg.
+func (p *Provider) newest(alg jose.SignatureAlgorithm) key {
+	p.t.Helper()
 	p.mu.Lock()
 	var k key
 	for _, cand := range p.keys {
@@ -259,7 +332,7 @@ func (p *Provider) Token(alg jose.SignatureAlgorithm, c Claims) string {
 	}
 	p.mu.Unlock()
 	require.NotNil(p.t, k.signer, "no key of %s", alg)
-	return p.sign(k, c)
+	return k
 }
 
 // TokenWithForeignKey signs claims with a key the provider does not publish, under the kid of one it does.
@@ -280,15 +353,25 @@ func (p *Provider) Claims(client, nonce string) Claims {
 	p.mu.Unlock()
 	now := time.Now()
 	c.Issuer, c.Audience, c.Nonce, c.IssuedAt, c.Expiry = p.issuer, []string{client}, nonce, now.Unix(), now.Add(tokenTTL).Unix()
+	if p.opts.BackchannelLogout {
+		p.mu.Lock()
+		c.SessionID = p.session
+		p.mu.Unlock()
+	}
 	return c
 }
 
 func (p *Provider) sign(k key, c Claims) string {
 	p.t.Helper()
+	return p.signJSON(k, "JWT", c)
+}
+
+func (p *Provider) signJSON(k key, typ jose.ContentType, v interface{}) string {
+	p.t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: k.alg, Key: k.signer},
-		(&jose.SignerOptions{}).WithType("JWT").WithHeader(jose.HeaderKey("kid"), k.kid))
+		(&jose.SignerOptions{}).WithType(typ).WithHeader(jose.HeaderKey("kid"), k.kid))
 	require.NoError(p.t, err)
-	payload, err := json.Marshal(c)
+	payload, err := json.Marshal(v)
 	require.NoError(p.t, err)
 	jws, err := signer.Sign(payload)
 	require.NoError(p.t, err)
@@ -329,9 +412,11 @@ func (p *Provider) discovery(w http.ResponseWriter, _ *http.Request) {
 		AuthMethods   []string `json:"token_endpoint_auth_methods_supported"`
 		Responses     []string `json:"response_types_supported"`
 		Subjects      []string `json:"subject_types_supported"`
+		Backchannel   bool     `json:"backchannel_logout_supported,omitempty"`
+		Sessions      bool     `json:"backchannel_logout_session_supported,omitempty"`
 	}{p.issuer, p.issuer + "/authorize", p.issuer + "/token", p.issuer + "/jwks", registration, endSession,
 		[]string{string(RS256), string(EdDSA)}, []string{"client_secret_post", "client_secret_basic"}, []string{"code"},
-		[]string{"public"}})
+		[]string{"public"}, p.opts.BackchannelLogout, p.opts.BackchannelLogout})
 }
 
 func (p *Provider) jwks(w http.ResponseWriter, _ *http.Request) {
@@ -516,6 +601,7 @@ func (p *Provider) update(w http.ResponseWriter, r *http.Request) {
 	p.mu.Lock()
 	c.RedirectURIs, c.GrantTypes, c.AuthMethod, c.Name = next.RedirectURIs, next.GrantTypes, next.AuthMethod, next.Name
 	c.PostLogoutRedirectURI = next.PostLogoutRedirectURI
+	c.BackchannelLogoutURI, c.BackchannelLogoutSessionRequired = next.BackchannelLogoutURI, next.BackchannelLogoutSessionRequired
 	if !p.keepSecret {
 		c.Secret = random()
 	}

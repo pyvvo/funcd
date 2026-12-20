@@ -9,7 +9,7 @@ stateDiagram-v2
     [*] --> limit : the listener read the headers
     limit --> Refused : over a limit
     limit --> Auth : a path under /.auth/
-    Auth --> Answered : the callback, the logout, else 404
+    Auth --> Answered : the callback, the logouts, else 404
     limit --> Resolve : within the limits
     Resolve --> Refused : no rule, not exposed by name, a failed read of the Namespace
     Resolve --> Direct : a static rule, a Site or a Lake
@@ -70,7 +70,12 @@ and no call reads it; `NetDestination` and `Invocation` are no step of a call. A
 | A Function's add-on call refused | An alias not bound, a forbid or bad token, a path the edge refuses, a held namespace, an engine not Ready or silent, a body over the cap; no reply header | `addons.callPayloadLimit` 1 MiB | 403, 404, 413 or 503, `local.addon-*` | decided | ADR-0338 Decision 6, `TestScenarioAddonCallRefused`, `TestScenarioAddonCallPath`, `TestScenarioAddonCallTooLarge` |
 | A Site's deploy | The last good build serves until the new index is written and the Route moves | none | `Ready=False`, `IndexMissing` or `ArtifactNotFound` | decided | ADR-0139 Decision 3, `TestScenarioRedeploySwapsAtomically` |
 | A GET or another path on a cloudevent Function | Unless it lies under `/health/` or its contract refuses the input, it wakes the worker, whose shim answers only `POST /` | a cold start | the shim's 404 | decided | ADR-0134 Contracts Wiring, ADR-0016 Decision 3, ADR-0243 Context |
-| A path under `/.auth/` | The edge answers it on every host before the Route match: the sign-in's callback, the logout, else 404 | none | 404 `no route for "<path>"` | decided | ADR-0335 Decision 3, `TestScenarioOidcAuthPaths` |
+| A path under `/.auth/` | The edge answers it on every host before the Route match: the sign-in's callback, the logout, the back-channel logout, else 404 | none | 404 `no route for "<path>"` | decided | ADR-0335 Decision 3, ADR-0377 Decision 1, `TestScenarioOidcAuthPaths` |
+| A logout token on `/.auth/backchannel-logout` | Checked with its provider's keys, on the bridge for the caller's namespace only; its `sid`, or its `sub` up to its `iat`, is signed out at once and kept by `revocationsFunction` before the 200 | `revocationRetention` 24 h | 200; 400; 403; 503 unkept | decided | ADR-0377 Decisions 1 to 4, `TestScenarioBclTokenRefused`, `TestScenarioBclKeepFails` |
+| An OIDCProvider whose `revocationsFunction` is missing | `Ready=False`, `RevocationsFunctionNotFound`, after its other checks | none | `Pending` | decided | ADR-0377 Decision 6, `TestOidcProviderRevocationsFunctionNotFound` |
+| A client's `backchannel_logout_uri` | Sent when discovery supports it: an add-on provider's is the edge on the bridge, none where its engine reaches nothing; else the first host's. A read that differs gets the PUT | none | the client's metadata | decided | ADR-0377 Decision 5, `TestScenarioBclRegistration`, `TestBclRegistrationOfAnAddonProvider` |
+| A session read after a start, with `revocationsFunction` | Waits while the edge reads the kept revocations back and merges them, one read per provider; a failed one is tried again no sooner than `readBackRetry` | `readBackRetry` 1 s | 503 `sign-in is unavailable` while it fails | decided | ADR-0377 Decision 7, `TestScenarioBclKeptAcrossRestart`, `TestScenarioBclReadBackFails` |
+| A revocation with no `revocationsFunction` | Held in memory only: after a restart the session is served again until its ID token's `exp` | none | the session | accepted | ADR-0377 Consequences, `TestScenarioBclMemoryOnly` |
 | A rule at or under `/.auth`, or an `oidc` stance with no host in `default` | Refused at apply: `/.auth/` is the edge's own path on every host, and `default` has no namespace host | none | 400 naming the field | decided | ADR-0335 Decision 3 (amended 2026-11-21), `TestOIDCStanceValidate` |
 | A path under `/health/` | Refused once the stance is met, by name and through a Route, with any method and whatever the Function's state. Nothing wakes and no worker is called | none | 404 `no route for "<path>"`; 401 or 403 first | decided | ADR-0316 Decisions 1 and 2, `TestScenarioAHealthPathAnswers404`, `TestScenarioTheStanceAnswersFirst` |
 | An http app's route under `/health/` | The edge answers it, so a route such as `/health/db` answers only over a link; the app's `/health` itself still answers | none | 404 `no route for "<path>"` | accepted | ADR-0316 Consequences, `TestScenarioOtherPathsReachTheWorker` |
@@ -144,11 +149,17 @@ and no call reads it; `NetDestination` and `Invocation` are no step of a call. A
 | `defaultHTTPSPort` | 443 | `internal/edge/oidc/callback.go` |
 | `keyMaxAge` | 24h | `internal/edge/oidc/keyset.go` |
 | `keyRefetchInterval` | 1m | `internal/edge/oidc/keyset.go` |
+| `logoutTokenMaxAge` | 2m | `internal/edge/oidc/logout_token.go` |
+| `maxLogoutBodyBytes` | 64KiB | `internal/edge/oidc/logout_token.go` |
 | `maxCookieBytes` | 4096 | `internal/edge/oidc/oidc.go` |
 | `maxStateCookies` | 4 | `internal/edge/oidc/oidc.go` |
 | `randomBytes` | 32 | `internal/edge/oidc/oidc.go` |
 | `stateTTL` | 10m | `internal/edge/oidc/oidc.go` |
 | `sessionKeyBytes` | 32 | `internal/edge/oidc/provider.go` |
+| `listReplyLimit` | 1MiB | `internal/edge/oidc/revocation.go` |
+| `maxReadBackPages` | 1024 | `internal/edge/oidc/revocation.go` |
+| `readBackRetry` | 1s | `internal/edge/oidc/revocation.go` |
+| `revocationRetention` | 24h | `internal/edge/oidc/revocation.go` |
 | `WriteStallTimeout` | 1m | `internal/gateway/writestall.go` |
 | `clearAhead` | 876000h | `internal/gateway/writestall.go` |
 | `stallChunk` | 32KiB | `internal/gateway/writestall.go` |
