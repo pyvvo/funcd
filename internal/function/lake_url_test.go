@@ -257,8 +257,7 @@ func (r *lakeRun) env(t *testing.T, name string) (url, token string) {
 // POST written onto it before the client notices fails with EOF (#931).
 func lakeQuery(t *testing.T, url, token string) (int, string) {
 	t.Helper()
-	body := make([]byte, 8)
-	body = append(body, 0x01, 0x00)
+	body := []byte("\x01\x00\x01\x03\x00\x01\xff\xff\x01\x00") // the client's header at query 1, then the token field's
 	body = binary.AppendUvarint(body, uint64(len(token)))
 	body = append(body, token...)
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+url, bytes.NewReader(body))

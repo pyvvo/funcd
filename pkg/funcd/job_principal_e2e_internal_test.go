@@ -360,8 +360,7 @@ func TestScenarioJobPolicyForbid(t *testing.T) {
 
 // handshake is a Quack handshake that carries token, the frame the Lake proxy reads it from (ADR-0137).
 func handshake(token string) []byte {
-	b := make([]byte, 8)
-	b = append(b, 0x01, 0x00)
+	b := []byte("\x01\x00\x01\x03\x00\x01\xff\xff\x01\x00") // the client's header at query 1, then the token field's
 	b = binary.AppendUvarint(b, uint64(len(token)))
 	return append(b, token...)
 }

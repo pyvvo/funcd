@@ -274,10 +274,10 @@ func (p *engineProvider) crash() {
 	p.start()
 }
 
-// quackHandshake is a minimal Quack handshake: an 8-byte preamble, then the token field (id 0x01, 0x00, a
+// quackHandshake is a minimal Quack handshake: a client's header at query 1, then the token field (id 0x01, 0x00, a
 // uvarint length, the token), the frame the proxy swaps the token in.
 func quackHandshake(token string) []byte {
-	b := append(make([]byte, 8), 0x01, 0x00)
+	b := []byte("\x01\x00\x01\x03\x00\x01\xff\xff\x01\x00")
 	b = binary.AppendUvarint(b, uint64(len(token)))
 	return append(b, token...)
 }
