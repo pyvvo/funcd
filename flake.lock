@@ -32,10 +32,27 @@
         "type": "github"
       }
     },
+    "nixpkgs-python-darwin": {
+      "locked": {
+        "lastModified": 1798117420,
+        "narHash": "sha256-3JbMOm22c9+edqJPdHHyrNy2zn7h1H2W5NJuYBT8C/M=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c6886d43ba48ee635b6fdd0959ce725b4d72efd2",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "c6886d43ba48ee635b6fdd0959ce725b4d72efd2",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "nixpkgs-lima": "nixpkgs-lima"
+        "nixpkgs-lima": "nixpkgs-lima",
+        "nixpkgs-python-darwin": "nixpkgs-python-darwin"
       }
     }
   },
