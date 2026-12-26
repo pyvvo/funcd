@@ -118,3 +118,17 @@ func TestSwapHandshakeToken_OnlyAConnectionRequest(t *testing.T) {
 		require.Equal(t, body, string(out), name)
 	}
 }
+
+// TestSwapHandshakeToken_LengthBeyondTheBody: a token that claims to be longer than the body is no handshake, also when
+// its length overflows an int.
+func TestSwapHandshakeToken_LengthBeyondTheBody(t *testing.T) {
+	t.Parallel()
+	for _, length := range []uint64{6, math.MaxInt64, math.MaxUint64} {
+		body := binary.AppendUvarint([]byte("\x01\x00\x01\x03\x00\x01\xff\xff\x01\x00"), length)
+		body = append(body, "token"...)
+		out, caller, ok := swapHandshakeToken(body, "the-engine-token")
+		require.False(t, ok, "length %d", length)
+		require.Empty(t, caller)
+		require.Equal(t, body, out)
+	}
+}

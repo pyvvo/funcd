@@ -53,10 +53,10 @@ func swapHandshakeToken(body []byte, newToken string) (rewritten []byte, callerT
 		return body, "", false
 	}
 	valStart := headerLen + tokenHdrLen + n
-	tlen := int(tlen64)
-	if tlen < 0 || valStart+tlen > len(body) {
+	if tlen64 > uint64(len(body)-valStart) {
 		return body, "", false
 	}
+	tlen := int(tlen64)
 	callerToken = string(body[valStart : valStart+tlen])
 
 	nt := []byte(newToken)
