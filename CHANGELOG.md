@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.58.1](https://github.com/pyvvo/funcd/compare/v0.58.0...v0.58.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **lake:** a Lake no longer refuses a DuckDB client from its 128th query on ([95d236b](https://github.com/pyvvo/funcd/commit/95d236b0aada1427cafc6e4efff6896c0f98df34))
+* **lake:** a malformed connection request no longer panics a Lake's proxy ([95d236b](https://github.com/pyvvo/funcd/commit/95d236b0aada1427cafc6e4efff6896c0f98df34))
+
 ## [0.58.0](https://github.com/pyvvo/funcd/compare/v0.57.1...v0.58.0) (2026-12-20)
 
 
