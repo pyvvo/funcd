@@ -29,11 +29,11 @@ import (
 	"github.com/pyvvo/funcd/internal/store/memory"
 )
 
-// makeHandshake builds a minimal Quack handshake frame carrying token as its first TLV field (id 0x01),
-// with a trailing opaque field — the shape swapHandshakeToken parses.
+// makeHandshake builds a minimal Quack handshake frame: a connection request's header at query number 1, then token as
+// the first TLV field (id 0x01), with a trailing opaque field — the shape swapHandshakeToken parses.
 func makeHandshake(token string) []byte {
 	nt := []byte(token)
-	b := make([]byte, preambleLen)    // 8-byte zero preamble
+	b := []byte("\x01\x00\x01\x03\x00\x01\xff\xff")
 	b = append(b, tokenFieldID, 0x00) // token field: id 0x01 + the constant 0x00
 	var lenBuf [binary.MaxVarintLen64]byte
 	n := binary.PutUvarint(lenBuf[:], uint64(len(nt))) // length as an UNSIGNED LEB128 VARINT (2 bytes for >=128, like a JWT)

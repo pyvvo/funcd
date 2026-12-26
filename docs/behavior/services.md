@@ -36,6 +36,7 @@ Details: [stop](../design/lake/stop.md), [commit-save](../design/lake/commit-sav
 | A Lake with `s3gateway.enabled` false, the default | Its engine gets no S3 endpoint or key pair and exits at start; nothing refuses the Lake | `lake.enginePollInterval` 2 s, per try | `Pending`, `EngineNotReady`; `AWS_ENDPOINT_URL is required` in `funcdctl logs lake/<name>` | **uncovered** | read ADR-0080, ADR-0085 Scenarios, ADR-0087, ADR-0088: none says; no issue or card; traced, not run |
 | An engine that exits at start, on a refused `DUCKDB_*` key say | Re-created at every pass, with no growing wait | `lake.enginePollInterval` 2 s | `Pending`, `EngineNotReady`; the cause in the daemon log, `engine output`, and in `funcdctl logs lake/<name>` | accepted | ADR-0265 Consequences, ADR-0276 Decision 4, ADR-0342 Decision 1, `TestConverge_supervision_recreates_and_adopts` |
 | A worker's query while the Lake is not Ready or is deleted | Its proxy refuses it on the URL the worker holds; a deleted Lake's URL closes once no Function binds it | until the Lake is Ready | 503 `lake not ready` | decided | ADR-0162 Decisions 1 and 4, `TestScenarioMissingLakeShowsNotReady` |
+| A client connects to a Lake | The proxy swaps the client's token for the engine's, at any query number; other requests go on as they came | none | 403 `lake query denied` for an unknown or refused token; the engine's `Authentication failed` for a connection request the proxy cannot read | decided | ADR-0137 Decision 3, `TestSwapHandshakeToken_AnyQueryNumber` |
 | A SQLDatabase's engine is not Ready | Unlike a Lake it gates no Function: the worker runs, its readiness fails, and a `context.sql` call is refused | none | 503 `the engine of SQLDatabase "<name>" is not Ready`; `DependencyNotReady` | decided | ADR-0233 Decisions 1, 4 and 8, `TestScenarioEngineNotReadyUnavailable` |
 | An answer after a commit, `lake.saveInterval` unset | Held until a save covers the commit: a copy and upload of the whole catalog, shared by the commits that wait together; a read waits behind them too | one save, which grows with the catalog | a slow commit | accepted | ADR-0279 Consequences, `TestBarrierHoldsTheLastBytes` |
 | A save fails | The answer fails, and so does every request after the unsaved commit; the next good save keeps the commit unless the engine dies first | none | 503 `lake catalog not saved`, or a broken connection once headers went out | decided | ADR-0279 Decisions 3 and 4, `TestScenarioRefusedSaveIsAnError` |
@@ -154,7 +155,7 @@ Details: [stop](../design/lake/stop.md), [commit-save](../design/lake/commit-sav
 | `proxyIdleTimeout` | 2m | `internal/lake/gateway/manager.go` |
 | `proxyReadHeaderTimeout` | 10s | `internal/lake/gateway/manager.go` |
 | `proxyReadTimeout` | 10s | `internal/lake/gateway/manager.go` |
-| `handshakeHeadMax` | `preambleLen + tokenHdrLen + binary.MaxVarintLen64 + 4<<10` | `internal/lake/gateway/proxy.go` |
+| `maxToken` | 4KiB | `internal/lake/gateway/proxy.go` |
 | `defaultProbeTimeout` | 2s | `internal/provider/runtime.go` |
 | `minSweepLen` | 64 | `internal/services/bindcache.go` |
 | `defaultResolverTTL` | 5s | `internal/services/blob/resolver.go` |

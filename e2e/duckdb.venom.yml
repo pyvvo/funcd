@@ -165,14 +165,14 @@ testcases:
         info: "control edge /lake/not-a-lake → status {{.result.statuscode}} (404 = no route)"
         assertions:
           - result.statuscode ShouldEqual 404          # no edge entry for an unexposed path
-      # PEP ENFORCEMENT at the edge: POST a real Quack handshake frame carrying a GARBAGE token (8-byte preamble
+      # PEP ENFORCEMENT at the edge: POST a real Quack handshake frame carrying a GARBAGE token (header at query 1
       # + token TLV field 0x01,0x00 + LEB128 length 0x1a + 26-byte token + trailing field — the makeHandshake
       # shape). The proxy resolves the caller token to a principal, fails (unresolvable), and FAIL-CLOSES 403 —
       # the engine never sees it. This proves the external lake::query path is default-deny at the edge.
       - type: exec
         script: |
           limactl shell --workdir / {{.vm}} bash -lc '
-            code=$(printf "\x00\x00\x00\x00\x00\x00\x00\x00\x01\x00\x1agarbage-unresolvable-token\x02\x00\x03end" \
+            code=$(printf "\x01\x00\x01\x03\x00\x01\xff\xff\x01\x00\x1agarbage-unresolvable-token\x02\x00\x03end" \
               | curl -s -m 5 -o /dev/null -w "%{http_code}" -X POST --data-binary @- http://127.0.0.1:8081/lake/lake)
             echo "PEP=$code"'
         info: "edge PEP (garbage token) → {{.result.systemout}} (PEP=403 = default-deny enforced at the edge)"

@@ -32,11 +32,15 @@ type EngineTarget struct {
 	SaveURL     string         // the engine's save endpoint; "" when lake.saveInterval is set: no barrier (ADR-0279)
 }
 
+// maxToken is far longer than any token funcd issues (a JWT over {ns, fn}, or an Identity token of at
+// most 255 bytes).
+const maxToken = 4 << 10
+
 // handshakeHeadMax is how much of a request body the proxy reads before it decides: the handshake
-// preamble, the token field's header and length, and a token far longer than any funcd issues (a JWT
-// over {ns, fn}, or an Identity token of at most 255 bytes). A longer token does not parse as a handshake and is
-// forwarded un-swapped, which the engine rejects (fail-closed, as for any non-handshake body).
-const handshakeHeadMax = preambleLen + tokenHdrLen + binary.MaxVarintLen64 + 4<<10
+// header, the token field's header, a uvarint in each (the query number, the token's length), and the
+// token. A longer token does not parse as a handshake and is forwarded un-swapped, which the engine
+// rejects (fail-closed, as for any non-handshake body).
+const handshakeHeadMax = len(requestHeader) + len(headerEnd) + tokenHdrLen + 2*binary.MaxVarintLen64 + maxToken
 
 const proxyOp = "lake.gateway.lakeProxy"
 
@@ -101,7 +105,7 @@ func (p *lakeProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fault.WriteProblem(w, fault.Internalf(proxyOp, "lake engine upstream is not a valid URL"))
 		return
 	}
-	head, err := io.ReadAll(io.LimitReader(r.Body, handshakeHeadMax))
+	head, err := io.ReadAll(io.LimitReader(r.Body, int64(handshakeHeadMax)))
 	if err != nil {
 		fault.WriteProblem(w, fault.Invalidf(proxyOp, "could not read request body"))
 		return

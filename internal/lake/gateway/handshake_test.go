@@ -1,6 +1,9 @@
 package gateway
 
 import (
+	"bytes"
+	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +17,9 @@ import (
 // goldenToken is the token embedded in testdata/handshake_golden.bin, a Quack handshake frame captured from a DuckDB
 // 2.0.0 client (ADR-0263 Decision 7).
 const goldenToken = "GOLDENTOKEN013"
+
+// goldenHeaderLen is the length of the captured frame's header: its query number, 4, is one byte.
+const goldenHeaderLen = 8
 
 // TestSwapHandshakeToken round-trips the captured Quack handshake frame (ADR-0137 spike fixture): it
 // extracts the caller token, swaps it for a longer AND a shorter token (the length-prefix fixup), and
@@ -45,8 +51,8 @@ func TestSwapHandshakeToken(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, shorter, back2)
 	// the bytes AFTER the token field (the opaque trailing fields) survive the shorter swap verbatim.
-	origTail := golden[preambleLen+3+len(goldenToken):]
-	newTail := rewritten2[preambleLen+3+len(shorter):]
+	origTail := golden[goldenHeaderLen+3+len(goldenToken):]
+	newTail := rewritten2[goldenHeaderLen+3+len(shorter):]
 	require.Equal(t, origTail, newTail, "opaque trailing fields are preserved across a length-changing swap")
 
 	// a >=128-byte token (every JWT is) uses a 2-BYTE LEB128 varint length — the case the 14-byte golden
@@ -76,4 +82,53 @@ func TestSwapHandshakeToken(t *testing.T) {
 	require.False(t, ok, "a body that is not the token-bearing handshake is not swapped")
 	require.Empty(t, caller3)
 	require.Equal(t, notHandshake, out, "a non-handshake body is returned unchanged for opaque forwarding")
+}
+
+// TestSwapHandshakeToken_AnyQueryNumber: the header before the token field holds the client's query number, a varint of 1
+// to 10 bytes, so the token field moves as a client goes on.
+func TestSwapHandshakeToken_AnyQueryNumber(t *testing.T) {
+	t.Parallel()
+	golden, err := os.ReadFile(filepath.Join("testdata", "handshake_golden.bin"))
+	require.NoError(t, err)
+
+	for _, query := range []uint64{0, 127, 128, 16383, 16384, math.MaxUint64} { // the last is DuckDB's "no number"
+		frame := append(binary.AppendUvarint(bytes.Clone(golden[:5]), query), golden[6:]...)
+		rewritten, caller, ok := swapHandshakeToken(frame, "the-engine-token")
+		require.True(t, ok, "query number %d", query)
+		require.Equal(t, goldenToken, caller)
+		want := bytes.Replace(frame, []byte("\x0e"+goldenToken), []byte("\x10the-engine-token"), 1)
+		require.Equal(t, want, rewritten, "only the token field changes")
+	}
+}
+
+// TestSwapHandshakeToken_OnlyAConnectionRequest: other messages hold text, such as a statement, where a connection
+// request holds its token, so the engine token is written into no other message.
+func TestSwapHandshakeToken_OnlyAConnectionRequest(t *testing.T) {
+	t.Parallel()
+	for name, body := range map[string]string{
+		"a statement on a connection":        "\x01\x00\x03\x02\x00\x04conn\x03\x00\x05\xff\xff\x01\x00\x08SELECT 1\xff\xff",
+		"a statement without its connection": "\x01\x00\x03\x03\x00\x05\xff\xff\x01\x00\x08SELECT 1\xff\xff",
+		"a header cut in its query number":   "\x01\x00\x01\x03\x00\x80",
+		"a query number past 64 bits":        "\x01\x00\x01\x03\x00\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01\xff\xff\x01\x00\x05token\xff\xff",
+		"a field after the query number":     "\x01\x00\x01\x03\x00\x05\x04\x00\x01\x00\x05token\xff\xff",
+	} {
+		out, caller, ok := swapHandshakeToken([]byte(body), "the-engine-token")
+		require.False(t, ok, name)
+		require.Empty(t, caller, name)
+		require.Equal(t, body, string(out), name)
+	}
+}
+
+// TestSwapHandshakeToken_LengthBeyondTheBody: a token that claims to be longer than the body is no handshake, also when
+// its length overflows an int.
+func TestSwapHandshakeToken_LengthBeyondTheBody(t *testing.T) {
+	t.Parallel()
+	for _, length := range []uint64{6, math.MaxInt64, math.MaxUint64} {
+		body := binary.AppendUvarint([]byte("\x01\x00\x01\x03\x00\x01\xff\xff\x01\x00"), length)
+		body = append(body, "token"...)
+		out, caller, ok := swapHandshakeToken(body, "the-engine-token")
+		require.False(t, ok, "length %d", length)
+		require.Empty(t, caller)
+		require.Equal(t, body, out)
+	}
 }
