@@ -8,9 +8,13 @@
     # the rolling nixpkgs above, so a `nix flake update` of the main input never silently changes
     # the Lima version under the bench.
     nixpkgs-lima.url = "github:NixOS/nixpkgs/9ae611a455b90cf061d8f332b977e387bda8e1ca"; # lima 2.1.2
+    # Python on macOS, on its OWN pin like Lima: macOS 27 refuses to load a library in the main pin's libffi, so that
+    # pin's Python aborts on `import ctypes` (NixOS/nixpkgs#541367). nixpkgs fixed it in July 2026: once the main pin
+    # is newer, drop this input.
+    nixpkgs-python-darwin.url = "github:NixOS/nixpkgs/c6886d43ba48ee635b6fdd0959ce725b4d72efd2"; # python 3.14.11, as in the python314 image
   };
 
-  outputs = { self, nixpkgs, nixpkgs-lima }: let
+  outputs = { self, nixpkgs, nixpkgs-lima, nixpkgs-python-darwin }: let
     supportedSystems = [ "aarch64-darwin" "x86_64-linux" "aarch64-linux" ];
     forAllSystems = nixpkgs.lib.genAttrs supportedSystems;
     pkgsFor = system: import nixpkgs { inherit system; };
@@ -18,6 +22,8 @@
     # nixpkgs-lima, installed through the dev shell rather than system-wide.
     limaFor = system: nixpkgs.lib.optionals (pkgsFor system).stdenv.isDarwin
       [ (import nixpkgs-lima { inherit system; }).lima ];
+    pythonFor = system: let pkgs = pkgsFor system; in
+      if pkgs.stdenv.isDarwin then (import nixpkgs-python-darwin { inherit system; }).python314 else pkgs.python314;
     # OVH Venom (Apache-2.0), the declarative e2e runner for the containerd example lanes (ADR-0077).
     # Not in nixpkgs → pinned here via buildGoModule. Cross-platform (unlike Lima), so it is on every
     # supported system's dev shell. Bumped deliberately via this edit, like nixpkgs-lima.
@@ -46,7 +52,7 @@
         x86_64-linux = { plat = "linux_x86"; hash = "sha256-ih0JAPmtkgACFRkiM3kS4R+eWIovEZYkn+QL91Nw94I="; };
         aarch64-linux = { plat = "linux_arm"; hash = "sha256-vYWDa9umbq39zV9hDvJxd9UduX4p/ccmv4JDFSiHJWo="; };
       }.${system};
-      python = pkgs.python314;
+      python = pythonFor system;
     in pkgs.stdenv.mkDerivation rec {
       pname = "fizzbee";
       version = "0.5.4";
@@ -97,7 +103,7 @@
           act  # run GitHub Actions locally (nektos/act) — needs a docker daemon (colima on macOS)
           # the Python shim's interpreter (ADR-0049; the shim needs only its stdlib, ADR-0304), 3.14 for the pool host (ADR-0050)
           # PyYAML: the lane tools read their registry and VM YAML (scripts/lanes.yaml, scripts/lima.yaml) with it
-          (python314.withPackages (ps: [ ps.pyyaml ]))
+          ((pythonFor system).withPackages (ps: [ ps.pyyaml ]))
           uv  # the duckdb lane's build runs funcd-bundle with it (scripts/lanes.yaml)
         ]) ++ limaFor system ++ [ (venomFor system) (fizzbeeFor system) ];
         shellHook = ''
