@@ -302,7 +302,7 @@ func (SecretDeclaration) Schema(r huma.Registry) *huma.Schema {
 					"An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them.",
 				Items: &huma.Schema{Type: huma.TypeString, Pattern: envName.String()},
 			},
-			"type": {Type: huma.TypeString, Enum: []any{string(SecretTypeStore)},
+			"type": {Type: huma.TypeString, Enum: toAny([]string{string(SecretTypeStore)}),
 				Description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."},
 			"owner": field(reflect.TypeFor[WorkloadRef](), "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. "+
 				"In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."),
