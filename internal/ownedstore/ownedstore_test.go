@@ -119,6 +119,17 @@ func (k storeKeys) Has(_ context.Context, _ v1.NamespaceName, store v1.ObjectNam
 	return slices.Contains(k[store], key), nil
 }
 
+// legacySecret is a store where Secret legacy is a config Secret with the owner that a release before ADR-0379 let it
+// have.
+type legacySecret struct{ store.Store }
+
+func (l legacySecret) Get(ctx context.Context, gvk v1.GroupVersionKind, ns v1.NamespaceName, name v1.ObjectName) (v1.Object, error) {
+	if name == "legacy" {
+		return &v1.Secret{Spec: v1.SecretSpec{Owner: v1.JobOwner("stack")}}, nil
+	}
+	return l.Store.Get(ctx, gvk, ns, name)
+}
+
 // ADR-0357 Decision 2: SecretGaps returns a gap per declared Secret that is not complete, in declaration order, each with
 // the Store's owner and its first missing key; CheckSecrets keeps the first one. A Store's keys are its entries, and one
 // that an entry defines is a gap only for a key, whether it exists or not (ADR-0379 Decisions 8 and 11).
@@ -142,16 +153,18 @@ func TestSecretGaps(t *testing.T) {
 		{Name: "connections", Type: v1.SecretTypeStore},
 		{Name: "later", Type: v1.SecretTypeStore, Owner: v1.JobOwner("stack"), Keys: []string{"TOKEN"}},
 		{Name: "outputs2"},
+		{Name: "legacy", Keys: []string{"TOKEN"}},
 	}
-	gaps, err := ownedstore.SecretGaps(ctx, st, keys, "default", decls)
+	gaps, err := ownedstore.SecretGaps(ctx, legacySecret{st}, keys, "default", decls)
 	require.NoError(t, err)
 	require.Equal(t, []ownedstore.SecretGap{
 		{Index: 1, Name: "outputs", Key: "FRP_TOKEN", Owner: v1.JobOwner("stack")},
 		{Index: 2, Name: "absent"},
 		{Index: 4, Name: "later", Key: "TOKEN", Owner: v1.JobOwner("stack")},
 		{Index: 5, Name: "outputs2"},
+		{Index: 6, Name: "legacy", Key: "TOKEN"}, // no Job writes a config Secret, whatever owner it still stores
 	}, gaps)
-	first, err := ownedstore.CheckSecrets(ctx, st, keys, "default", decls)
+	first, err := ownedstore.CheckSecrets(ctx, legacySecret{st}, keys, "default", decls)
 	require.NoError(t, err)
 	require.Equal(t, &gaps[0], first)
 	none, err := ownedstore.SecretGaps(ctx, st, nil, "default", []v1.SecretDeclaration{decls[0], {Name: "outputs"}})

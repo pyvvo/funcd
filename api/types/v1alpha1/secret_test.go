@@ -86,11 +86,19 @@ func TestDefinedStoreAtARoot(t *testing.T) {
 		return (&Lake{TypeMeta: typeMetaFor(KindLake), ObjectMeta: meta, Spec: LakeSpec{Location: LakeLocation{Bucket: "b", Prefix: "p"},
 			Bindings: LakeBindings{Blob: []FunctionBlob{{Alias: "lake", Bucket: "b", Prefix: "p"}}}, SecretDeclarations: decls}}).Validate()
 	}
+	workflow := func(decls []SecretDeclaration) error {
+		return (&Workflow{TypeMeta: typeMetaFor(KindWorkflow), ObjectMeta: meta, Spec: WorkflowSpec{SecretDeclarations: decls,
+			Steps: []WorkflowStep{{Name: "ingest", Function: &FunctionStep{Image: "oci://x/fn:1"}}}}}).Validate()
+	}
 	for name, tc := range map[string]struct {
 		validate func([]SecretDeclaration) error
 		decls    []SecretDeclaration
 		want     string
 	}{
+		"a Workflow's, a role's to write":   {workflow, store(nil), ""},
+		"a Workflow's, its step's":          {workflow, store(func(d *SecretDeclaration) { d.Owner = FunctionOwner("ingest") }), ""},
+		"a Workflow's, no step's":           {workflow, store(func(d *SecretDeclaration) { d.Owner = FunctionOwner("typo") }), `spec.secrets[0].owner Function "typo" is not a step`},
+		"a Workflow's, a Job's":             {workflow, store(func(d *SecretDeclaration) { d.Owner = JobOwner("stack") }), `spec.secrets[0].owner Job "stack" names a Job, which a Workflow does not declare`},
 		"a Function's":                      {fn, store(func(d *SecretDeclaration) { d.Deletion = DeletionDelete }), ""},
 		"a Function's with keys":            {fn, keyed, "spec.secrets[0].keys: the Store that this entry defines starts empty"},
 		"an App's":                          {app, store(func(d *SecretDeclaration) { d.Owner = FunctionOwner("todo-api") }), ""},

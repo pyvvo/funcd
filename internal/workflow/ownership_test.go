@@ -12,6 +12,7 @@ import (
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/controller"
 	"github.com/pyvvo/funcd/internal/gc"
+	"github.com/pyvvo/funcd/internal/ownedstore"
 	"github.com/pyvvo/funcd/internal/store"
 )
 
@@ -223,4 +224,41 @@ func TestScenarioWorkflowOwner(t *testing.T) {
 		{Name: "lake", Owner: v1.LakeOwner("lake")},
 		{Name: "free"},
 	}, b.Spec.Prefixes)
+}
+
+// ADR-0379 Decision 8: a Workflow writes the Stores it defines, with its marker, the owner's step as the Function funcd
+// creates for it and, under deletion: delete, the reference that takes the Store with the Workflow; a Secret of that name
+// that is not the Workflow's is refused and stays as it is.
+func TestMaterializeWritesTheStoresItDefines(t *testing.T) {
+	t.Parallel()
+	s := newStore(t)
+	m := NewMaterializer(s, fakeRuntimes{rt: "nodejs22"}, nil, 0)
+	ctx := context.Background()
+	defining := func(name v1.ObjectName, decls ...v1.SecretDeclaration) *v1.Workflow {
+		wf := storedWorkflow(t, s, name, []string{"ingest"})
+		wf.Spec.SecretDeclarations = decls
+		out, err := s.Update(ctx, wf)
+		require.NoError(t, err)
+		return out.(*v1.Workflow)
+	}
+	wf := defining("orders",
+		v1.SecretDeclaration{Name: "tokens", Type: v1.SecretTypeStore, Owner: v1.FunctionOwner("ingest"), Quota: v1.KVStoreQuota{MaxValueBytes: 64}},
+		v1.SecretDeclaration{Name: "scratch", Type: v1.SecretTypeStore, Deletion: v1.DeletionDelete})
+	require.NoError(t, m.Materialize(ctx, wf))
+	tokens := getObj(t, s, v1.KindSecret, "tokens").(*v1.Secret)
+	require.Equal(t, v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.FunctionOwner(v1.StepFunctionName("orders", "ingest")),
+		Quota: v1.KVStoreQuota{MaxValueBytes: 64}}, tokens.Spec)
+	require.True(t, ownedstore.Marked(tokens.OwnerReferences, wf))
+	require.Empty(t, controllerUID(tokens), "retain keeps the Store when the Workflow goes")
+	scratch := getObj(t, s, v1.KindSecret, "scratch")
+	require.True(t, ownedstore.Marked(scratch.GetObjectMeta().OwnerReferences, wf))
+	require.Equal(t, wf.UID, controllerUID(scratch))
+
+	config := &v1.Secret{TypeMeta: v1.TypeMeta{APIVersion: v1.KindSecret.GVK().APIVersion(), Kind: v1.KindSecret},
+		ObjectMeta: v1.ObjectMeta{Name: "bank", Namespace: "default", ResourceGroup: "rg1"},
+		Spec:       v1.SecretSpec{Data: map[string][]byte{"KEY": []byte("k")}}}
+	_, err := s.Create(ctx, config)
+	require.NoError(t, err)
+	require.Equal(t, "StoreNotOwned", reasonOf(m.Materialize(ctx, defining("other", v1.SecretDeclaration{Name: "bank", Type: v1.SecretTypeStore}))))
+	require.Equal(t, config.Spec, getObj(t, s, v1.KindSecret, "bank").(*v1.Secret).Spec)
 }

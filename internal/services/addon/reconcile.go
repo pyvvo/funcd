@@ -100,49 +100,46 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 		maps.Copy(env, renv)
 	}
 	bound, err := r.secretEnv(ctx, a, o)
+	run, kept, err := r.prov.OrKept(ctx, &o.ObjectMeta, bound, err)
 	switch fault.KindOf(err) {
 	case "":
 	case fault.NotFound:
 		return r.hold(ctx, o, reasonSecretNotFound, err.Error(), r.referentPoll)
-	case fault.Forbidden, fault.Invalid:
-		// No Policy event reconciles an object, so a lifted forbid is found by the requeue (ADR-0321 Decision 5).
-		return r.hold(ctx, o, reasonBindingResolveFailed, err.Error(), r.referentPoll)
-	case fault.Unavailable:
-		// A Store that cannot be read for now stops no engine that runs (ADR-0379 Decision 11): a later pass reads it.
-		if o.Status.Phase == v1.PhaseReady {
-			r.logger.WarnContext(ctx, "a bound Store cannot be read; the engine keeps its environment", "object",
-				string(o.Namespace)+"/"+string(o.Name), "error", err)
-			return controller.Result{RequeueAfter: r.referentPoll}, nil
-		}
+	case fault.Forbidden, fault.Invalid, fault.Unavailable:
+		// No event says that a forbid was lifted (ADR-0321 Decision 5) or that a Store is readable again (ADR-0379
+		// Decision 11): the requeue finds it.
 		return r.hold(ctx, o, reasonBindingResolveFailed, err.Error(), r.referentPoll)
 	default:
 		return controller.Result{}, fault.Wrapf(err, fault.KindOf(err), op, "resolve the Secrets of %s/%s", o.Namespace, o.Name)
 	}
-	secrets.MergeEnvGuarded(env, bound, r.logger)
+	secrets.MergeEnvGuarded(env, run.Env, r.logger)
 
-	st, cerr := r.prov.Converge(ctx, r.engineSpec(a, o, env))
+	spec := r.engineSpec(a, o, env)
+	st, cerr := r.prov.Converge(ctx, spec)
 	if cerr != nil && st.Reason == reasonRuntimeUnavailable {
 		// A runtime that can run no engine, funcdctl dev's with no container engine, says why (ADR-0334 Decision 1).
 		return r.hold(ctx, o, reasonRuntimeUnavailable, cerr.Error(), 0)
 	}
 	if cerr != nil {
 		st = provider.ProviderStatus{Reason: reasonEngineConvergeFailed}
+	} else {
+		r.prov.Keep(spec.Ref, run)
 	}
 	if !st.Ready {
 		r.seeTarget(o.Namespace, o.Name, false)
 	}
 	o.Status.Address, o.Status.Workload = st.Address, v1.WorkloadEngine // the mark outlives the Addon (ADR-0345 Decision 1)
-	o.Status.Phase, o.Status.ObservedGeneration = v1.PhasePending, o.Generation
+	o.Status.Phase, o.Status.ObservedGeneration = v1.PhasePending, run.Generation
 	if st.Ready {
 		o.Status.Phase = v1.PhaseReady
-		o.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionTrue, ObservedGeneration: o.Generation})
+		o.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionTrue, ObservedGeneration: run.Generation})
 	} else {
 		reason, msg := cmp.Or(st.Reason, reasonEngineNotReady), "the engine does not answer its readiness path yet"
 		if cerr != nil {
 			msg = cerr.Error()
 		}
 		o.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionFalse, Reason: reason, Message: msg,
-			ObservedGeneration: o.Generation})
+			ObservedGeneration: run.Generation})
 	}
 	moved, err := r.restoreMoves(ctx, a, o, step, cerr == nil && st.Ready)
 	if err != nil {
@@ -166,10 +163,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 	if err != nil {
 		return controller.Result{}, err
 	}
-	if next > 0 && next < r.period {
-		return controller.Result{RequeueAfter: next}, nil
+	wait := r.period
+	if kept {
+		wait = min(wait, r.referentPoll)
 	}
-	return controller.Result{RequeueAfter: r.period}, nil
+	if next > 0 {
+		wait = min(wait, next)
+	}
+	return controller.Result{RequeueAfter: wait}, nil
 }
 
 // restoreMoves moves an in-place Restore's mark on once the engine of this pass is Ready: after an engine started with

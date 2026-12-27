@@ -162,7 +162,7 @@ func orDefault(d, def time.Duration) time.Duration {
 // absent (deleted) ⇒ Teardown the engine.
 type Reconciler struct {
 	store        store.Store
-	prov         provider.Runtime
+	prov         *provider.Engines
 	logger       *slog.Logger
 	derive       func(kind v1.Kind, ns, name string) (access, secret string)
 	renewalAge   func(kind v1.Kind, ns, name string) time.Duration
@@ -220,11 +220,12 @@ func NewReconciler(d ReconcilerDeps) (*Reconciler, error) {
 	if period <= 0 {
 		period = controller.SupervisionPeriod
 	}
+	logger = logger.With("component", "services.lake.reconciler")
 	r := &Reconciler{
 		store:        d.Store,
 		storeKeys:    d.StoreKeys,
-		prov:         d.Provider,
-		logger:       logger.With("component", "services.lake.reconciler"),
+		prov:         provider.NewEngines(d.Provider, logger),
+		logger:       logger,
 		derive:       d.Derive,
 		renewalAge:   d.RenewalAge,
 		secrets:      d.Secrets,

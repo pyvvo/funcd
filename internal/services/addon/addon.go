@@ -94,7 +94,7 @@ type Deps struct {
 // Reconciler is the controller.Reconciler for AddonObject.
 type Reconciler struct {
 	store         store.Store
-	prov          provider.Runtime
+	prov          *provider.Engines
 	secrets       provider.SecretResolver
 	routes        router.EntrySetter
 	runsImages    bool
@@ -158,9 +158,10 @@ func NewReconciler(d Deps) (*Reconciler, error) {
 	if now == nil {
 		now = time.Now
 	}
+	logger = logger.With("component", "services.addon.reconciler")
 	return &Reconciler{
-		store: d.Store, prov: d.Provider, secrets: d.Secrets, routes: d.Routes,
-		runsImages: d.RunsImages, logger: logger.With("component", "services.addon.reconciler"),
+		store: d.Store, prov: provider.NewEngines(d.Provider, logger), secrets: d.Secrets, routes: d.Routes,
+		runsImages: d.RunsImages, logger: logger,
 		period:       period,
 		referentPoll: orDefault(d.ReferentPollInterval, defaultPollInterval),
 		enginePoll:   min(orDefault(d.EnginePollInterval, defaultPollInterval), period),

@@ -222,11 +222,12 @@ func secretGaps(ctx context.Context, op string, st store.Store, keys StoreKeys, 
 		if !ok {
 			return nil, fault.Internalf(op, "object %s/%s is not a Secret", ns, d.Name)
 		}
+		g := SecretGap{Index: i, Name: d.Name}
 		has := func(key string) (bool, error) { _, ok := sec.Spec.Data[key]; return ok, nil }
-		if sec.IsStore() {
-			has = inStore(d.Name)
+		if sec.IsStore() { // an owner that an earlier release kept on a config Secret counts for nothing (ADR-0379 Decision 1)
+			g.Owner, has = sec.Spec.Owner, inStore(d.Name)
 		}
-		if err := add(SecretGap{Index: i, Name: d.Name, Owner: sec.Spec.Owner}, d.Keys, has); err != nil {
+		if err := add(g, d.Keys, has); err != nil {
 			return nil, err
 		}
 	}

@@ -321,8 +321,7 @@ No new dependency.
    `internal/{ownedstore,app,function,workflow,gc}`; `internal/backup/workload/secrets.go` (NEW);
    `pkg/funcd/binding_providers.go` (the secrets provider's reclaim, quota, admission and backup hooks);
    `internal/platform/config`; `cmd/funcd`; `cmd/funcdctl`.
-3. **Writers**: `frp-bunny` in funcd-functions first, since funcd validates the examples it pins; `infrastack` in
-   funcd-addons once funcd is released.
+3. **Writers**, once funcd is released: `infrastack` in funcd-addons and `frp-bunny` in funcd-functions.
 4. **Docs**: the guide's Secrets, App, backup and security pages, `examples/funcdconfig.yaml`, the blueprint, the rows
    above.
 

@@ -64,7 +64,7 @@ The Secret above holds configuration: people write its values in its manifest, a
 
 The Store's `owner` writes it, and each Function that binds it reads it. In the secret-writer example, `token-owner` writes, reads and deletes the key `TOKEN` of its Store.
 
-On a server, a Store needs [two settings](#data-storage). `funcdctl dev` needs none.
+On a server that keeps its data on disk, a Store needs [two settings](#data-storage). `funcdctl dev` needs none.
 
 ### TypeScript
 
@@ -261,7 +261,11 @@ Nobody reads a Store's values through the API, `funcdctl` or funcd's log. `funcd
 
 A write's JSON body, including the value, can hold at most 1 MiB. A larger write changes nothing. Deletes send no body.
 
-A Store's [`spec.quota`](spec.md#secretspecquota) sets its own limits: `maxValueBytes` for each value and `maxKeyBytes` for each key, 1 KiB by default, and `maxSize` or `maxBytes` for the whole Store, which has no limit by default.
+A Store's [`spec.quota`](spec.md#secretspecquota) sets its own limits:
+
+- `maxValueBytes` limits the size of each value. When it is not set, the limit is 1 MiB.
+- `maxKeyBytes` limits the size of each key. When it is not set, the limit is 1 KiB.
+- `maxSize` or `maxBytes` limits the whole Store. When neither is set, there is no limit.
 
 ## Data storage
 
@@ -289,6 +293,7 @@ $ funcdctl get secret demo-token -n default -o json
 | `Ready` | | The Store takes and returns values. |
 | `Pending` | `EncryptionKeyMissing` | The server has no key to encrypt the values with. Set `secrets.encryptionKeyFile`, or `secrets.allowUnencryptedStores: true`, and restart funcd. |
 | `Pending` | `KVInMemory` | The KV engine keeps its data in memory, so a restart would lose the values. Set `kvstore.engine: badger` and restart funcd. |
+| `Degraded` | `StorageUnreachable` | funcd's KV engine did not answer its last check. See [KV's Status](../kv/index.md#status). |
 | `Encrypted` condition | `UnencryptedAllowed` | `False`: the server's configuration lets it store the values unencrypted. |
 
 For a missing Secret or key, check the Function that uses it:
@@ -320,7 +325,7 @@ For binary data, base64-encode the data, then encode that text again for `spec.d
 - A Secret's `type` never changes. To change it, delete the Secret and create it again.
 - Removing a declared key prevents new workers from starting until the key is restored. Existing workers keep serving and the Function stays Ready.
 - Deleting a bound config Secret makes every read without a Secret's name fail in the Functions that bind it. New workers wait until the Secret and its declared keys exist again. Existing workers keep serving and the Function stays `Ready`.
-- funcd refuses to delete a Store while a Function, a Job, a Lake or an add-on object binds it, or while it holds keys. Remove the bindings and delete the keys first.
+- funcd refuses to delete a Store while a Function, a Job, a Lake or an add-on object binds it, or while it holds keys. Have a Function that may write the Store delete its keys, then remove the bindings, then delete the Store.
 - A namespace Policy that forbids reading a bound Secret makes the Function's workers unready within `runtime.supervisionPeriod`, 10 seconds by default. Removing the Policy restores readiness without changing the Function.
 - Changing a Secret that a Lake binds, or a Store's key that it reads, replaces the Lake's engine. See [Lake](../lake/index.md#changes-and-deletion).
 - A Function that owns Stores shares workers only with Functions that own the same Stores. Changing ownership can move it to other workers.

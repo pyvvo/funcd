@@ -259,7 +259,7 @@ func TestScenarioLakeKeysPaceTheEngineWait(t *testing.T) {
 	})
 	t.Run("engineProbeTimeout", func(t *testing.T) {
 		p := pacedPlatform(t, Pacing{EngineProbeTimeout: 100 * time.Millisecond})
-		require.Equal(t, 100*time.Millisecond, durationAt(reconcilerOf(p, v1.KindLake), "prov", "httpClient", "Timeout"))
+		require.Equal(t, 100*time.Millisecond, durationAt(reconcilerOf(p, v1.KindLake), "prov", "Runtime", "httpClient", "Timeout"))
 	})
 }
 

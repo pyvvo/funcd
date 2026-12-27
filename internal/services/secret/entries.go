@@ -90,12 +90,15 @@ func (e entries) Delete(ctx context.Context, ns v1.NamespaceName, store v1.Objec
 	return e.kv.Delete(ctx, Stores.Prefix(ns, store)+key)
 }
 
+// Has's and Env's failures are Unavailable, so a reader keeps what it runs with until a later pass reads the Store.
 func (e entries) Has(ctx context.Context, ns v1.NamespaceName, store v1.ObjectName, key string) (bool, error) {
 	_, found, err := e.kv.Get(ctx, Stores.Prefix(ns, store)+key)
-	return found, err
+	if err != nil {
+		return false, fault.Wrapf(err, fault.Unavailable, "secret.entries.Has", "read Store %q", store)
+	}
+	return found, nil
 }
 
-// Env's failures are Unavailable, so a reader keeps what it runs with until a later pass reads the Store.
 func (e entries) Env(ctx context.Context, ns v1.NamespaceName, store v1.ObjectName) (map[string][]byte, error) {
 	const op = "secret.entries.Env"
 	keys, err := e.List(ctx, ns, store, "")

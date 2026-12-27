@@ -1390,7 +1390,7 @@ components:
                             type: string
                           owner:
                             $ref: "#/components/schemas/WorkloadRef"
-                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                           quota:
                             $ref: "#/components/schemas/KVStoreQuota"
                             description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -1477,7 +1477,7 @@ components:
                       type: string
                     owner:
                       $ref: "#/components/schemas/WorkloadRef"
-                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                     quota:
                       $ref: "#/components/schemas/KVStoreQuota"
                       description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -1795,7 +1795,7 @@ components:
                             type: string
                           owner:
                             $ref: "#/components/schemas/WorkloadRef"
-                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                           quota:
                             $ref: "#/components/schemas/KVStoreQuota"
                             description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -1863,7 +1863,7 @@ components:
                       type: string
                     owner:
                       $ref: "#/components/schemas/WorkloadRef"
-                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                     quota:
                       $ref: "#/components/schemas/KVStoreQuota"
                       description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -2087,7 +2087,7 @@ components:
                       type: string
                     owner:
                       $ref: "#/components/schemas/WorkloadRef"
-                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                     quota:
                       $ref: "#/components/schemas/KVStoreQuota"
                       description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -2223,7 +2223,7 @@ components:
                 type: string
               owner:
                 $ref: "#/components/schemas/WorkloadRef"
-                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
               quota:
                 $ref: "#/components/schemas/KVStoreQuota"
                 description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -2616,7 +2616,7 @@ components:
                             type: string
                           owner:
                             $ref: "#/components/schemas/WorkloadRef"
-                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                           quota:
                             $ref: "#/components/schemas/KVStoreQuota"
                             description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -2684,7 +2684,7 @@ components:
                       type: string
                     owner:
                       $ref: "#/components/schemas/WorkloadRef"
-                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                     quota:
                       $ref: "#/components/schemas/KVStoreQuota"
                       description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -4346,7 +4346,7 @@ components:
                       type: string
                     owner:
                       $ref: "#/components/schemas/WorkloadRef"
-                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                     quota:
                       $ref: "#/components/schemas/KVStoreQuota"
                       description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -4421,7 +4421,7 @@ components:
                 type: string
               owner:
                 $ref: "#/components/schemas/WorkloadRef"
-                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
               quota:
                 $ref: "#/components/schemas/KVStoreQuota"
                 description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -5206,7 +5206,7 @@ components:
                       type: string
                     owner:
                       $ref: "#/components/schemas/WorkloadRef"
-                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                     quota:
                       $ref: "#/components/schemas/KVStoreQuota"
                       description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -5262,7 +5262,7 @@ components:
                 type: string
               owner:
                 $ref: "#/components/schemas/WorkloadRef"
-                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
               quota:
                 $ref: "#/components/schemas/KVStoreQuota"
                 description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -5663,7 +5663,7 @@ components:
                 type: string
               owner:
                 $ref: "#/components/schemas/WorkloadRef"
-                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
               quota:
                 $ref: "#/components/schemas/KVStoreQuota"
                 description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -8357,7 +8357,7 @@ components:
                       type: string
                     owner:
                       $ref: "#/components/schemas/WorkloadRef"
-                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
                     quota:
                       $ref: "#/components/schemas/KVStoreQuota"
                       description: "Only with type Store: caps on the Store's total size, on each value and on each key."
@@ -8413,7 +8413,7 @@ components:
                 type: string
               owner:
                 $ref: "#/components/schemas/WorkloadRef"
-                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
               quota:
                 $ref: "#/components/schemas/KVStoreQuota"
                 description: "Only with type Store: caps on the Store's total size, on each value and on each key."

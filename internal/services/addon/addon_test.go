@@ -258,9 +258,10 @@ func (r *recordingRuntime) Teardown(context.Context, provider.ProviderRef) error
 	return nil
 }
 
-// ADR-0379 Decision 11: a bound Store that cannot be read for now stops no engine that runs, and an object whose engine
-// does not run yet waits, BindingResolveFailed; both come back by themselves, and a changed value then replaces the
-// engine, of the keys secretKeys lists. A forbidden read still stops it (ADR-0332 Decision 4).
+// ADR-0379 Decision 11: while a Store that an object binds cannot be read, an engine that runs keeps its environment and
+// its supervision, and one that does not run waits, BindingResolveFailed: before its first start and after a restart,
+// whatever the stored status says. Both come back by themselves, and a changed value, of the keys secretKeys lists, then
+// replaces the engine. A forbidden read still stops it (ADR-0332 Decision 4).
 func TestUnreadableStoreKeepsTheEngine(t *testing.T) {
 	t.Parallel()
 	st := store.New(memory.New())
@@ -277,17 +278,36 @@ func TestUnreadableStoreKeepsTheEngine(t *testing.T) {
 	edit(v1.KindAddonRevision, v1.AddonRevisionName("rauthy", 1), "", func(o v1.Object) {
 		o.(*v1.AddonRevision).Spec.Spec.Runtimes[0].Attributes.SecretKeys = []string{"FRP_TOKEN"}
 	})
-	secrets, rt := &tokenSecrets{err: fault.Unavailablef("test", "KVInMemory")}, &recordingRuntime{}
-	r, err := addon.NewReconciler(addon.Deps{Store: st, Provider: rt, RunsImages: true, Secrets: secrets, ReferentPollInterval: time.Second})
-	require.NoError(t, err)
+	down := fault.Unavailablef("test", "disk gone")
+	secrets := &tokenSecrets{}
+	var rt *recordingRuntime
+	var r *addon.Reconciler
+	start := func() {
+		var err error
+		rt = &recordingRuntime{}
+		r, err = addon.NewReconciler(addon.Deps{Store: st, Provider: rt, RunsImages: true, Secrets: secrets, ReferentPollInterval: time.Second})
+		require.NoError(t, err)
+	}
+	object := func() *v1.AddonObject {
+		obj, err := st.Get(t.Context(), v1.KindAddonObject.GVK(), "a", "login")
+		require.NoError(t, err)
+		return obj.(*v1.AddonObject)
+	}
 	pass := func() time.Duration {
 		res, err := r.Reconcile(t.Context(), req)
 		require.NoError(t, err)
 		return res.RequeueAfter
 	}
-	require.Equal(t, time.Second, pass())
-	require.Equal(t, "BindingResolveFailed", readyReason(t, st))
-	require.Empty(t, rt.converged)
+	waits := func() {
+		require.Equal(t, time.Second, pass(), "no event tells an object that its Store is readable")
+		require.Equal(t, "BindingResolveFailed", readyReason(t, st))
+		require.Empty(t, object().Status.Address)
+		require.Empty(t, rt.converged, "no engine starts without its Store")
+	}
+
+	start()
+	secrets.err = down
+	waits()
 
 	secrets.err, secrets.env = nil, map[string]string{"FRP_TOKEN": "t1", "OTHER": "x"}
 	pass()
@@ -295,17 +315,30 @@ func TestUnreadableStoreKeepsTheEngine(t *testing.T) {
 	require.Equal(t, "t1", rt.converged[0].Env["FRP_TOKEN"])
 	require.NotContains(t, rt.converged[0].Env, "OTHER")
 	torn := rt.tornDown
-	secrets.err = fault.Unavailablef("test", "disk gone")
+	secrets.err = down
 	require.Equal(t, time.Second, pass())
 	require.Empty(t, readyReason(t, st), "the engine that runs stays")
-	require.Len(t, rt.converged, 1)
+	require.Len(t, rt.converged, 2, "the pass converges, so an engine that died is started again")
+	require.Equal(t, "t1", rt.converged[1].Env["FRP_TOKEN"], "with what it read")
+	edit(v1.KindAddonObject, "login", "a", func(o v1.Object) { o.(*v1.AddonObject).Spec.Resources.Memory = "1Gi" })
+	pass()
+	require.Equal(t, object().Generation-1, object().Status.ObservedGeneration, "a spec whose bindings cannot be read is not observed yet")
 	require.Equal(t, torn, rt.tornDown)
+
+	start()
+	waits()
 
 	secrets.err, secrets.env = nil, map[string]string{"FRP_TOKEN": "t2"}
 	pass()
-	require.Equal(t, "t2", rt.converged[1].Env["FRP_TOKEN"])
+	require.Equal(t, "t2", rt.converged[0].Env["FRP_TOKEN"])
+	require.Equal(t, object().Generation, object().Status.ObservedGeneration)
+	torn = rt.tornDown
 	secrets.err = fault.Forbiddenf("test", "denied")
 	pass()
 	require.Equal(t, "BindingResolveFailed", readyReason(t, st))
 	require.Greater(t, rt.tornDown, torn, "a forbidden read stops the engine")
+	secrets.err = down
+	pass()
+	require.Equal(t, "BindingResolveFailed", readyReason(t, st))
+	require.Len(t, rt.converged, 1, "a stopped engine keeps nothing")
 }
