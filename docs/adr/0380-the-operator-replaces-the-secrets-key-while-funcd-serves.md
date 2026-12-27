@@ -1,14 +1,16 @@
 # ADR-0380: The operator replaces the Secrets key while funcd serves
 
-- **Status**: Proposed (2026-12-27)
+- **Status**: Accepted (2026-12-27), by the decider's delegation ("self accept till release"), after an independent judge
+  passed it in its second round with no Blocker or Major, its three Minors then folded; Proposed (2026-12-27)
 - **Date**: 2026-12-27
 - **Deciders**: green-0-rabbit
 - **Tags**: secrets, encryption, keys, backup, disaster-recovery, operations
 - **Realizes**: [FEAT-0008/F285](../feat/0008-feat-iam.md)
 - **Supersedes (in part)**, with back-links at acceptance:
   [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) Decision 4 (a server with a key also opens what
-  the previous key, or none, left: Decision 2), Decision 9 (the quarantine copies a Store's value sealed again:
-  Decision 5) and its temporary workaround (a first key can be given: Decision 1);
+  the previous key, or none, left: Decision 2), Decision 5's start check (it reads the KV engine too: Decision 3),
+  Decision 9 (the quarantine copies a Store's value sealed again: Decision 5) and its temporary workaround (a first key
+  can be given: Decision 1);
   [ADR-0204](0204-backup-encryption-and-key-escrow.md) Decision 3 (the manifest names the previous key: Decision 6),
   Decision 5's Secrets-key rule (a restore takes each named key as the current or the previous one: Decision 7) and
   Decision 6's Secrets-key row (Decisions 1 and 8); [ADR-0209](0209-kv-backup-on-the-common-format.md) Decision 4 (the
@@ -124,7 +126,9 @@ old copies from the database files (Risks); `funcdctl dev`, which makes its own 
 
    A Store's value that names the previous key and does not open under it was changed or moved by another hand (ADR-0379
    Decision 4). funcd never rewrites what it cannot open: the log names its key, and the change ends once a workload
-   writes or deletes that key, its Store is deleted, or its quarantine expires.
+   writes or deletes that key, a Restore in place replaces the Store, its owner's deletion takes the Store with it, or its
+   quarantine expires. A value whose frame names no key, empty, cut short or unknown, needs none: the start check and the
+   pass leave it, and its read fails, as today.
 5. **Nothing old is written again.** The pass goes through its list once, so no write may add a value under the previous
    key behind it. The quarantine therefore copies a Store's value sealed again under the current key, both ways, in place
    of its bytes; one that does not open moves as it is. A namespace Restore seals under the current key already (ADR-0379
@@ -324,7 +328,9 @@ Decision 4's log line, restarts without the first, and both languages read back 
   compacts them, for months on a quiet server, and in backups until they expire. So a change protects what is written from
   then on: values that a leaked key, or plaintext on a lost disk, may have shown must be replaced themselves, and the guide
   says so. While `previous.none` is set, a value planted in plaintext is served; funcd logs at each start that it can go.
-  A server whose previous key is lost cannot start with values that need it, as for the one key today (#93).
+  A server whose previous key is lost cannot start with values that need it, as for the one key today (#93). A value that
+  does not open and that enters or leaves the quarantine during the pass can escape it: the next start without the
+  previous key then refuses and names it, and goes on once the key is back.
 
 ## Open questions
 

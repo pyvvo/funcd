@@ -4,6 +4,10 @@
   ([report](../reviews/adr-0379-implementation-claude-opus-5-6.md)); Reviewing (2026-12-27); Accepted (2026-12-27), by the
   decider's delegation ("you'll self accept then ship"), after an independent judge passed it in its third
   round with no open finding; Proposed (2026-12-27)
+- **Superseded in part by**: [ADR-0380](0380-the-operator-replaces-the-secrets-key-while-funcd-serves.md) (2026-12-27) —
+  Decision 4 (while the operator replaces the key, a server also opens what the previous key, or none, left), Decision 5's
+  start check (it reads the KV engine too), Decision 9 (the quarantine copies a value sealed again) and the temporary
+  workaround (a server that began without a key can be given one)
 - **Date**: 2026-12-27
 - **Deciders**: green-0-rabbit
 - **Tags**: secrets, kv, storage, encryption, backup, apps, shims
