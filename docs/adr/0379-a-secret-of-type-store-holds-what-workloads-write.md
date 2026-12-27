@@ -7,21 +7,21 @@
 - **Realizes**: [FEAT-0008/F284](../feat/0008-feat-iam.md)
 - **Supersedes (in part)**, with back-links at acceptance: [ADR-0327](0327-a-function-writes-the-secrets-it-owns.md)
   Decisions 1 to 3 (a config Secret has no writers and no owner: Decisions 1 and 2), 4 (a write is one KV write with no
-  attempts and no 409; a missing Secret is 403: Decisions 3 and 6) and 7 (an apply erases no entry: Decision 1);
-  [ADR-0249](0249-ctx-secret-reads-from-funcd.md) Decisions 2 and 3 (a read may name one Secret, one that names none
-  reads the config Secrets alone, and the start check reads no entry: Decisions 6 and 11);
-  [ADR-0213](0213-app-config-and-secret-declarations.md) Decisions 6 and 8 and [ADR-0248](0248-stores-at-the-root.md)
-  Decision 6 (a `secrets` entry may define a Store, `keys` may be empty, and a Store's keys are its entries: Decisions 8
-  and 11); [ADR-0222](0222-workload-backup-resources-and-catalog-scope.md) Decision 2 (a scope covers Stores: Decision
-  10); [ADR-0209](0209-kv-backup-on-the-common-format.md) Decision 1 (the KV holds Secret values now, so an unsealed KV
-  backup follows ADR-0204's rule: Decision 5);
+  attempts and no 409; a missing Secret is 403: Decisions 3 and 6) and 7 (an apply erases no entry, and readiness asks
+  more than `secret::read`: Decisions 1 and 11); [ADR-0321](0321-cedar-decides-each-secret-a-workload-reads.md) Decision
+  4 (the dependency check also reads a Store's state: Decision 11); [ADR-0249](0249-ctx-secret-reads-from-funcd.md)
+  Decisions 2 and 3 (a read may name one Secret, one that names none reads the config Secrets alone, and the start check
+  reads no entry: Decisions 6 and 11); [ADR-0213](0213-app-config-and-secret-declarations.md) Decisions 6 and 8 and
+  [ADR-0248](0248-stores-at-the-root.md) Decision 6 (a `secrets` entry may define a Store, `keys` may be empty, and a
+  Store's keys are its entries: Decisions 8 and 11); [ADR-0222](0222-workload-backup-resources-and-catalog-scope.md)
+  Decision 2 (a scope covers Stores: Decision 10); [ADR-0209](0209-kv-backup-on-the-common-format.md) Decision 1 (the KV
+  holds Secret values now, so an unsealed KV backup follows ADR-0204's rule: Decision 5);
   [ADR-0356](0356-a-stacks-outputs-reach-its-readers-through-the-secret-its-job-owns.md) Decisions 1 and 8 (the outputs
   Secret is a Store, whose values no command prints: Decision 12);
   [ADR-0357](0357-an-app-never-waits-for-its-stacks-and-a-part-waits-for-their-outputs.md) Decision 2 (an App finds a
   Store's new entry at its next pass, with no watch: Decision 11)
 - **Relates to**: [ADR-0022](0022-secrets-service.md) (the Secrets key) · [ADR-0073](0073-kv-bindings-and-subdomains.md)
-  (the delete guard) · [ADR-0136](0136-roles-and-role-assignments.md) and
-  [ADR-0321](0321-cedar-decides-each-secret-a-workload-reads.md) (who reads and writes) ·
+  (the delete guard) · [ADR-0136](0136-roles-and-role-assignments.md) (writer roles) ·
   [ADR-0204](0204-backup-encryption-and-key-escrow.md) (fingerprints, escrow) ·
   [ADR-0288](0288-a-boot-reclaim-quarantines-data-no-object-names.md) (quarantine) ·
   [ADR-0292](0292-stores-get-a-quota-block-and-a-quota-framework.md) (quotas) ·
@@ -55,7 +55,7 @@ people write, protected and recovered as the other stores are.
 - `scenario: apply-keeps-entries` — *Given* `connections` holds entries, *When* its manifest is applied again or `hub`
   is deployed, *Then* every entry is unchanged.
 - `scenario: missing-is-not-failed` — *When* `sync` reads a key that does not exist, *Then* it gets `undefined`
-  (`None`); *When* the Secret is missing or its Store is not Ready, *Then* the call fails.
+  (`None`); *When* the Secret is missing or its Store is `Pending`, *Then* the call fails.
 - `scenario: values-are-sealed-on-disk` — *Given* storage on disk and a Secrets key, *When* an entry is written, *Then*
   no KV file and no KV backup holds its value; *When* funcd starts with another key or none, *Then* it refuses to start.
 - `scenario: store-waits-for-its-server` — *Given* storage on disk, *Then* with no Secrets key a Store is `Pending`,
@@ -83,8 +83,8 @@ Secrets on worker nodes (FEAT-0002/F249, #1486); a KMS.
 
 ## Constraints & Decision drivers
 
-- Decided by the decider, 2026-12-27: the type of Secret and who writes it (Decisions 1 and 2), protection and recovery
-  as the other stores, the platform's key with the opt-out (Decision 5), and four methods, no more (Alternative F).
+- Decided by the decider, 2026-12-27: Decisions 1, 2 and 5, protection and recovery as the other stores, and
+  Alternatives A, D and F.
 - The first App that needs it: one entry per sign-in, names up to 70 characters with `/`, values up to 6 KB; it starts
   with an empty Store, lists by prefix, and must tell a missing entry from a failed read.
 - One mechanism per job: the KV engine already guards, quarantines, exports, loads and measures a prefix.
@@ -118,7 +118,7 @@ Secrets on worker nodes (FEAT-0002/F249, #1486); a KMS.
    That adds 37 bytes. The fingerprint lets ADR-0380 replace the Secrets key while values under both exist. A server
    with a Secrets key opens sealed values only. A value that does not open fails its read, 500. The names of keys are
    not sealed.
-5. **When a Store takes values.** While it is not `Ready`, each call on it answers 503 with its reason,
+5. **When a Store takes values.** While it is `Pending`, each call on it answers 503 with its reason,
    `secrets.store-not-ready` (NEW).
 
    | `storage.mode` | `kvstore.engine` | Secrets key | `secrets.allowUnencryptedStores` (NEW) | A Store |
@@ -133,7 +133,7 @@ Secrets on worker nodes (FEAT-0002/F249, #1486); a KMS.
    `.quarantine.secret/` on a server with no Secrets key, a KV backup with `encryption.none` is refused at start, as
    `backup.encryption.none` is with no key (`internal/platform/config/backup.go:166`): it would carry Secret values in
    plaintext. A Store is a Secret of the metastore, so #93's start check already refuses a changed or a missing key. The
-   KV probe degrades a Store as it does a KVStore (ADR-0215).
+   KV probe degrades a Store, and a call on a degraded one gets the KV engine's own error, as for a KVStore (ADR-0215).
 6. **Reads name the Store.** `get(binding, key)` and `list(binding, prefix)` (NEW) read one bound Secret of either type,
    one record or one prefix. A call that names none reads the config Secrets, as today; a config Secret's `FUNCD_` key
    reads as missing either way (ADR-0092). `secret::read` decides each (ADR-0321). On every secret route, 404 means only
@@ -143,12 +143,12 @@ Secrets on worker nodes (FEAT-0002/F249, #1486); a KMS.
    config Secret's. `quota` is a KVStore's (ADR-0292). The API and `funcdctl` show a Store's spec and status. A log line
    may name a key, never its value.
 8. **At a root.** A `secrets` entry with `type: Store` defines the Store. It is written with the root's other stores,
-   with the marker, the ownership and the `deletion` of a `kv` entry (ADR-0248 Decisions 3 and 4), so it is never a gap
-   of the Secret check that runs before that write. An omitted `owner` is the Function or the Job whose root it is, a
-   Workflow's names a step, and an App names it. It takes `keys` only in an App, for a Store that one of the App's Jobs
-   owns: the parts that name the Store wait for them (ADR-0357 Decision 2). Elsewhere `keys` on it are refused, since
-   the Store starts empty. Without `type` the entry declares an existing Secret, as today, and `keys` may be empty: then
-   only the Secret must exist. A Lake's root declares only.
+   with the marker, the ownership and the `deletion` of a `kv` entry (ADR-0248 Decisions 3 and 4), so it never stops the
+   pass. An omitted `owner` is the Function or the Job whose root it is, a Workflow's names a step, and an App names it.
+   It takes `keys` only in an App, for a Store that one of the App's Jobs owns: while it does not exist yet or lacks one
+   of them, the parts that name it wait (ADR-0357 Decision 2). Elsewhere `keys` on it are refused, since the Store
+   starts empty. Without `type` the entry declares an existing Secret, as today, and `keys` may be empty: then only the
+   Secret must exist. A Lake's root declares only.
 9. **Protected as a KVStore.** A delete is refused while a Function, a Job, a Lake or an add-on object binds the Store
    or while it holds entries (ADR-0073); an API write to a Store that a live App or workload defines is refused
    (ADR-0248 Decision 3). Data that a crash orphans, an `Opaque` Secret of that name counting as no Store, goes to
@@ -158,17 +158,20 @@ Secrets on worker nodes (FEAT-0002/F249, #1486); a KMS.
     (NEW), or through its App or resource group. A config Secret, named there or as a Restore's destination, is
     `MemberNotFound`. The member is `secret/<name>/` (NEW), with a KVStore's record framing and each value opened,
     inside the copy sealed to the schedule's recipients, so any one identity restores it on any server, which seals it
-    under its own key. A Backup copies a Store in any phase, since one that takes no value holds none, or plain ones. A
-    Restore into a Store that takes no value fails before it writes, naming the Store's reason. The format number stays.
-    The platform's KV backup carries the records as stored; a host restore needs the escrowed Secrets key.
+    under its own key. A Backup copies a `Pending` Store too, since it holds no value or plain ones; a read that fails
+    fails the Backup. A Restore into a Store that takes no value fails before it writes, naming the Store's reason. The
+    format number stays. The platform's KV backup carries the records as stored; a host restore needs the escrowed
+    Secrets key.
 11. **Other readers.** Each declared key is looked up among a Store's entries. What loads whole Secrets, an engine of a
     Lake or of an add-on object and the credentials of a BackupSchedule or a Restore, takes from a Store the keys named
-    like an environment variable, of which `secretKeys` still picks. While such a Store cannot be read, an engine that
-    runs keeps its environment, one that does not run yet waits with `BindingResolveFailed`, and the next pass comes by
-    itself. A Function's start check asks only that the Store exists and may be read, and its dependency check counts a
-    Store that is not `Ready` as it does a SQLDatabase. An OIDCProvider, an OIDCClient and an Identity use config
-    Secrets only: a Store lacks each key they look for. A written key changes no object, so no watch fires: an engine
-    finds it at its next pass, and an App whose part waits for one passes again after `runtime.supervisionPeriod`.
+    like an environment variable, of which `secretKeys` still picks. While such a Store is `Pending` or its read fails
+    in the KV engine, an engine that runs keeps its environment, one that does not run yet waits with
+    `BindingResolveFailed`, and the next pass comes by itself; a missing Store or a forbidden read still stops the
+    engine, as today. A Function's start check asks only that the Store exists and may be read, and its dependency check
+    counts a Store that is not `Ready` as it does a SQLDatabase. An OIDCProvider, an OIDCClient and an Identity use
+    config Secrets only: a Store lacks each key they look for. A written key changes no object, so no watch fires: an
+    engine finds it at its next pass, and an App whose part waits for one passes again after
+    `runtime.supervisionPeriod`.
 12. **Today's writers move** to Stores: InfraStack's outputs, `frp-bunny`, and the two `secret-writer` examples.
     `funcdctl infra outputs` names each output and prints a plain one's value from the Job's last succeeded run, which
     `job.retention` (720 h) removes; after that it prints the name alone.
@@ -189,11 +192,12 @@ key replacement gets a model.
 - **secrets**: changed: `ctx.secret.put` and `del` (Stores only, no 409), a missing Secret (403), a person's apply of a
   Secret a workload wrote (changes no entry); new: a write to a config Secret, a named read, a Store not `Ready` with
   its two reasons, the unencrypted opt-in, a changed `type`.
-- **services**: the refused delete and the quarantine name Stores; an engine whose Store cannot be read.
-  **disaster-recovery**: a Backup copies Stores and no config Secret, a Restore into a Store that takes no value, and
-  the refused start of an unsealed KV backup. **limits**: a Store's quota. **security**: a role gives no write on a
-  config Secret. **apps**: a Store as a part, and a part that waits for its key. **addons**: a changed key replaces the
-  engine at its next pass. **funcdctl-dev**: the key file that `--persist` keeps.
+- **workers**: a Function whose bound Store is not `Ready` is `DependencyNotReady`. **services**: the refused delete and
+  the quarantine name Stores; an engine whose Store cannot be read. **disaster-recovery**: a Backup copies Stores and no
+  config Secret, a Restore into a Store that takes no value, and the refused start of an unsealed KV backup. **limits**:
+  a Store's quota. **security**: a role gives no write on a config Secret. **apps**: a Store as a part, and a part that
+  waits for its key. **addons**: a changed key replaces the engine at its next pass. **funcdctl-dev**: the key file that
+  `--persist` keeps.
 
 ## Temporary workarounds
 
@@ -224,7 +228,7 @@ type SecretStatus struct { // NEW
 	Status `json:",inline"`
 }
 
-type SecretEntry struct { // was SecretDeclaration, at every root
+type SecretDeclaration struct { // at every root, as today
 	Name        ObjectName     `json:"name"`
 	Description string         `json:"description,omitempty"`
 	Keys        []string       `json:"keys,omitempty"`     // may be empty (was: at least one); with Store, see Decision 8
@@ -277,16 +281,13 @@ put(binding: string, key: string, value: string): Promise<void>;
 del(binding: string, key: string): Promise<void>;
 ```
 
-The names are the KV client's (ADR-0328). An argument that is no string throws. Python has the same calls, `get` and
+An argument that is no string throws. Python has the same calls, `get` and
 `list` with `@overload`, and `delete`.
 
 ```yaml
 kind: App
 spec:
   secrets:
-    - name: bank-api
-      keys:
-        - API_KEY
     - name: connections
       type: Store
       deletion: retain
@@ -350,10 +351,8 @@ KV directory holds its value. **Done**: `scripts/agent/gate.sh` and the lane pas
 - **Positive**: a put costs the same at any size, and an apply, a deploy or a delete no longer loses what a workload
   wrote.
 - **Negative**: breaking for a workload that writes an `Opaque` Secret, four examples today, and for a handler that took
-  a missing Secret for a missing key. A Store on disk needs `kvstore.engine: badger`, which is not the default. After a
-  host loss an entry needs the metastore's restore, KV's and the Secrets key. A new entry reaches a waiting App up to
-  `runtime.supervisionPeriod` (10 s) later than a config Secret's key does. A plain stack output is no longer printable
-  once its run is gone.
+  a missing Secret for a missing key. The KV engine a Store needs on disk is not the default. After a host loss an entry
+  needs the metastore's restore, KV's and the Secrets key.
 - **Risks accepted**: the names of keys are readable on disk and in logs, so they must hold no secret; whoever may
   deploy a Function in the namespace may bind a Store and read it unless a Policy forbids it, as for a config Secret,
   and whoever may write a BackupSchedule copies it to recipients of their choice, which no Policy sees (ADR-0222
@@ -368,8 +367,5 @@ KV directory holds its value. **Done**: `scripts/agent/gate.sh` and the lane pas
 
 - Board card "A Secret that works as a store, for the secrets that Functions create"; #1432 (Functions write Secrets),
   #93 (a changed key), #1486 (Secrets on worker nodes).
-- `internal/services/kv/{reconcile,quarantine}.go`, `internal/services/secret/secret.go`,
-  `internal/secrets/aesgcm/aesgcm.go`, `internal/backup/workload/kvstores.go`,
-  `internal/services/addon/reconcile.go:248`, `internal/app/status.go:298`.
 - Azure Key Vault REST API 2026-04-01, `Azure/azure-rest-api-specs`, `Secrets/stable/2026-04-01/secrets.json`; Badger
   v4.9.6 `options.go:624` (both read 2026-12-27).
