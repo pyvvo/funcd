@@ -1,10 +1,10 @@
 ---
 # A stack's outputs (ADR-0356 Decision 2), for the apply run of a stack's second generation, after a first
-# apply wrote both outputs. The OpenTofu runtime applies the approved plan, writes each output into the Secret the
+# apply wrote both outputs. The OpenTofu runtime applies the approved plan, writes each output into the Store the
 # stack's Job owns, one key per write, then answers; the run ends Succeeded on the answer (ADR-0347 Decision 5), and
 # the stack is Ready at its generation once that run succeeded. funcd may stop at any step: at boot the run ends
-# Interrupted (ADR-0347 Decision 7), and its handler is never called again. Environment: each write is one Secret
-# update (ADR-0327 Decision 4); the runtime holds the outputs in memory between the apply and the writes. Left out: the
+# Interrupted (ADR-0347 Decision 7), and its handler is never called again. Environment: each write is one entry of the
+# Store (ADR-0379 Decision 3); the runtime holds the outputs in memory between the apply and the writes. Left out: the
 # destroy, which empties the keys in the same order, and a write that funcd refuses, which fails the run; tests hold
 # those.
 deadlock_detection: false

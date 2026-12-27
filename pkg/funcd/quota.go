@@ -9,6 +9,7 @@ import (
 	"github.com/pyvvo/funcd/internal/blob"
 	"github.com/pyvvo/funcd/internal/kvstore"
 	"github.com/pyvvo/funcd/internal/quota"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 )
 
@@ -91,6 +92,21 @@ func kvQuotas(kv kvstore.Usager, st store.Store) quota.Source {
 		}),
 		Measure: func(ctx context.Context, s quota.Subject) (int64, error) {
 			return kv.Usage(ctx, workload.KVPrefix(s.Namespace, s.Name))
+		},
+	}
+}
+
+// secretQuotas is the quota Source of Secrets of type Store (ADR-0379 Decision 7), as kvQuotas is the KVStores'.
+func secretQuotas(kv kvstore.Usager, st store.Store) quota.Source {
+	return quota.Source{
+		Limit: storeLimit(st, v1.KindSecret, func(o v1.Object, _ string) v1.SizeQuota {
+			if sec, _ := o.(*v1.Secret); sec != nil {
+				return sec.Spec.Quota.SizeQuota
+			}
+			return v1.SizeQuota{}
+		}),
+		Measure: func(ctx context.Context, s quota.Subject) (int64, error) {
+			return kv.Usage(ctx, secretsvc.Stores.Prefix(s.Namespace, s.Name))
 		},
 	}
 }

@@ -14,6 +14,7 @@ import (
 
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/auth"
+	kvmemory "github.com/pyvvo/funcd/internal/kvstore/memory"
 	"github.com/pyvvo/funcd/internal/secrets"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
@@ -29,7 +30,8 @@ func (p secretPDP) Authorize(context.Context, auth.Request) (auth.Decision, erro
 	return auth.Decision{Allowed: bool(p)}, nil
 }
 
-// secretStore holds Secret api-keys (STRIPE_KEY sk, MODE prod) and Functions names in team-a, each binding it.
+// secretStore holds config Secret api-keys (STRIPE_KEY sk, MODE prod), Store connections and Functions names in team-a,
+// each binding both.
 func secretStore(t *testing.T, names ...v1.ObjectName) store.Store {
 	t.Helper()
 	st := store.New(memory.New())
@@ -40,12 +42,17 @@ func secretStore(t *testing.T, names ...v1.ObjectName) store.Store {
 	sec.Spec.Data = map[string][]byte{"STRIPE_KEY": []byte("sk"), "MODE": []byte("prod")}
 	_, err := st.Create(ctx, sec)
 	require.NoError(t, err)
+	obj, _ = v1.NewObject(v1.KindSecret)
+	conn := obj.(*v1.Secret)
+	conn.Name, conn.Namespace, conn.ResourceGroup, conn.Spec.Type = "connections", "team-a", "rg1", v1.SecretTypeStore
+	_, err = st.Create(ctx, conn)
+	require.NoError(t, err)
 	for _, n := range names {
 		obj, _ := v1.NewObject(v1.KindFunction)
 		fn := obj.(*v1.Function)
 		fn.Name, fn.Namespace, fn.ResourceGroup = n, "team-a", "rg1"
 		fn.Spec.Runtime, fn.Spec.Handler, fn.Spec.Image = "nodejs22", "handle", "file:///unused.mjs"
-		fn.Spec.Bindings.Secret = []v1.ObjectName{"api-keys"}
+		fn.Spec.Bindings.Secret = []v1.ObjectName{"api-keys", "connections"}
 		_, err := st.Create(ctx, fn)
 		require.NoError(t, err)
 	}
@@ -56,7 +63,10 @@ func secretFacade(t *testing.T, st store.Store, allow bool) *secretsvc.Facade {
 	t.Helper()
 	res, err := secrets.NewResolver(secrets.Deps{Store: st, Authorizer: secretPDP(allow)})
 	require.NoError(t, err)
-	f, err := secretsvc.NewFacade(secretsvc.Deps{Store: st, Resolver: res})
+	sealer, err := secretsvc.NewSealer(secretsvc.ModeMemory, nil)
+	require.NoError(t, err)
+	kv := kvmemory.New()
+	f, err := secretsvc.NewFacade(secretsvc.Deps{Store: st, Resolver: res, Entries: secretsvc.NewEntries(kv, sealer), KV: kv})
 	require.NoError(t, err)
 	return f
 }
@@ -109,38 +119,52 @@ func TestSecretListWithNoBindingIsEmpty(t *testing.T) {
 func TestScenarioSecretDenied(t *testing.T) {
 	t.Parallel()
 	h := secretHandler(t, false)
-	for _, path := range []string{"/secret/STRIPE_KEY", "/secret"} {
+	for _, path := range []string{"/secret/STRIPE_KEY", "/secret", "/secret/api-keys/STRIPE_KEY", "/secret/connections/a",
+		"/secret?binding=connections"} {
 		rec := do(t, h, http.MethodGet, path, "")
 		require.Equal(t, http.StatusForbidden, rec.Code, "%s: %s", path, rec.Body.String())
 	}
-	rec := do(t, h, http.MethodPut, "/secret/api-keys/STRIPE_KEY", `{"value":"x"}`)
+	rec := do(t, h, http.MethodPut, "/secret/connections/a", `{"value":"x"}`)
 	require.Equal(t, http.StatusForbidden, rec.Code, "a denied secret::write: %s", rec.Body.String())
-	rec = do(t, h, http.MethodDelete, "/secret/api-keys/STRIPE_KEY", "")
+	rec = do(t, h, http.MethodDelete, "/secret/connections/a", "")
 	require.Equal(t, http.StatusForbidden, rec.Code, "a denied secret::write: %s", rec.Body.String())
 }
 
-// PUT and DELETE /secret/{binding}/{key} write one key of a Secret the caller binds, and the next read shows it; the
-// delete of a missing key is 204, a Secret the caller does not bind is 403 (ADR-0327 Decision 4).
-func TestSecretWriteRoutes(t *testing.T) {
+// GET, PUT and DELETE /secret/{binding}/{key...} read and write one key of a Store the caller binds, and
+// GET /secret?binding=&prefix= lists them; a key is opaque, its slashes and dots included, sent raw or escaped. The
+// delete of a missing key is 204, only a missing key is 404, and a Secret the caller does not bind is 403 (ADR-0379
+// Decision 6).
+func TestStoreRoutes(t *testing.T) {
 	t.Parallel()
 	h := secretHandler(t, true)
-	rec := do(t, h, http.MethodPut, "/secret/api-keys/TOKEN", `{"value":"t2"}`)
-	require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
-	require.JSONEq(t, `{"value":"t2"}`, do(t, h, http.MethodGet, "/secret/TOKEN", "").Body.String())
+	for path, key := range map[string]string{"lea/drive/s42": "lea/drive/s42", "lea%2Fmail%2Fs7": "lea/mail/s7", "a//b": "a//b", "a/../b": "a/../b", "..": ".."} {
+		rec := do(t, h, http.MethodPut, "/secret/connections/"+path, `{"value":"v:`+key+`"}`)
+		require.Equal(t, http.StatusNoContent, rec.Code, "%s: %s", path, rec.Body.String())
+		rec = do(t, h, http.MethodGet, "/secret/connections/"+path, "")
+		require.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body.String())
+		require.JSONEq(t, `{"value":"v:`+key+`"}`, rec.Body.String())
+	}
+	require.JSONEq(t, `{"keys":["..","a/../b","a//b","lea/drive/s42","lea/mail/s7"]}`, do(t, h, http.MethodGet, "/secret?binding=connections", "").Body.String())
+	require.JSONEq(t, `{"keys":["lea/mail/s7"]}`, do(t, h, http.MethodGet, "/secret?binding=connections&prefix=lea%2Fm", "").Body.String())
+	require.JSONEq(t, `{"keys":[]}`, do(t, h, http.MethodGet, "/secret?binding=connections&prefix=none", "").Body.String())
+	require.JSONEq(t, `{"keys":["MODE","STRIPE_KEY"]}`, do(t, h, http.MethodGet, "/secret", "").Body.String(), "a list that names no Secret opens no Store")
+	require.Equal(t, http.StatusNotFound, do(t, h, http.MethodGet, "/secret/lea%2Fdrive%2Fs42", "").Code)
 
 	for range 2 {
-		rec = do(t, h, http.MethodDelete, "/secret/api-keys/TOKEN", "")
-		require.Equal(t, http.StatusNoContent, rec.Code, rec.Body.String())
+		require.Equal(t, http.StatusNoContent, do(t, h, http.MethodDelete, "/secret/connections/lea/drive/s42", "").Code)
 	}
-	require.Equal(t, http.StatusNotFound, do(t, h, http.MethodGet, "/secret/TOKEN", "").Code)
-
-	rec = do(t, h, http.MethodPut, "/secret/other/TOKEN", `{"value":"t2"}`)
-	require.Equal(t, http.StatusForbidden, rec.Code, "a Secret the caller does not bind: %s", rec.Body.String())
+	require.Equal(t, http.StatusNotFound, do(t, h, http.MethodGet, "/secret/connections/lea/drive/s42", "").Code)
+	require.JSONEq(t, `{"value":"sk"}`, do(t, h, http.MethodGet, "/secret/api-keys/STRIPE_KEY", "").Body.String(), "a config Secret reads by name too")
+	require.Equal(t, http.StatusNotFound, do(t, h, http.MethodGet, "/secret/api-keys/NOPE", "").Code)
+	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
+		rec := do(t, h, method, "/secret/other/TOKEN", `{"value":"t2"}`)
+		require.Equal(t, http.StatusForbidden, rec.Code, "a Secret the caller does not bind: %s", rec.Body.String())
+	}
 }
 
-// scenario: secret-write-checks-the-value — a key that is not an environment-variable name, a value with a NUL or a
-// body that is not {"value": …} is 400 and writes nothing, a body over 1 MiB is 413, and a bound Secret that does not
-// exist is 404 (ADR-0327 Decision 4).
+// scenario: secret-write-checks-the-value — a value with a NUL or a body that is not {"value": …} is 400, a body over
+// 1 MiB is 413, a config Secret takes no write (403), and a bound Secret that does not exist is 403, on a read too; none
+// writes anything (ADR-0327 Decision 4, ADR-0379 Decisions 2 and 6).
 func TestScenarioSecretWriteChecksTheValue(t *testing.T) {
 	t.Parallel()
 	st := secretStore(t, "fn")
@@ -154,21 +178,24 @@ func TestScenarioSecretWriteChecksTheValue(t *testing.T) {
 	f := secretFacade(t, st, true)
 	h := local.NewHandler(local.FunctionRef("team-a", "fn"), nil, nil, nil, nil, nil, local.WithFacets(local.SecretFacet(f)))
 
-	for _, tc := range []struct{ path, body string }{
-		{"/secret/api-keys/bad-key", `{"value":"v"}`},
-		{"/secret/api-keys/TOKEN", `{"value":"a\u0000b"}`},
-		{"/secret/api-keys/TOKEN", `not json`},
-	} {
-		rec := do(t, h, http.MethodPut, tc.path, tc.body)
-		require.Equal(t, http.StatusBadRequest, rec.Code, "%s %s: %s", tc.path, tc.body, rec.Body.String())
+	for _, body := range []string{`{"value":"a\u0000b"}`, `not json`} {
+		rec := do(t, h, http.MethodPut, "/secret/connections/TOKEN", body)
+		require.Equal(t, http.StatusBadRequest, rec.Code, "%s: %s", body, rec.Body.String())
 	}
 	big := `{"value":"` + strings.Repeat("v", 1<<20) + `"}`
-	require.Equal(t, http.StatusRequestEntityTooLarge, do(t, h, http.MethodPut, "/secret/api-keys/TOKEN", big).Code)
-	require.JSONEq(t, `{"keys":["MODE","STRIPE_KEY"]}`, do(t, h, http.MethodGet, "/secret", "").Body.String(), "nothing written")
+	require.Equal(t, http.StatusRequestEntityTooLarge, do(t, h, http.MethodPut, "/secret/connections/TOKEN", big).Code)
+	rec := do(t, h, http.MethodPut, "/secret/api-keys/MODE", `{"value":"dev"}`)
+	require.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "only a person changes")
+	require.JSONEq(t, `{"value":"prod"}`, do(t, h, http.MethodGet, "/secret/MODE", "").Body.String())
+	require.JSONEq(t, `{"keys":[]}`, do(t, h, http.MethodGet, "/secret?binding=connections", "").Body.String(), "nothing written")
 
 	missing := local.NewHandler(local.FunctionRef("team-a", "gone"), nil, nil, nil, nil, nil, local.WithFacets(local.SecretFacet(f)))
-	rec := do(t, missing, http.MethodPut, "/secret/missing/TOKEN", `{"value":"v"}`)
-	require.Equal(t, http.StatusNotFound, rec.Code, rec.Body.String())
+	for _, tc := range []struct{ method, path string }{{http.MethodPut, "/secret/missing/TOKEN"}, {http.MethodGet, "/secret/missing/TOKEN"},
+		{http.MethodGet, "/secret/TOKEN"}, {http.MethodGet, "/secret"}} {
+		rec := do(t, missing, tc.method, tc.path, `{"value":"v"}`)
+		require.Equal(t, http.StatusForbidden, rec.Code, "%s %s: %s", tc.method, tc.path, rec.Body.String())
+	}
 }
 
 // scenario: secret-pooled-member — on a pool's local API each member reads the pool's Secrets as itself, a member

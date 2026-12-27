@@ -76,7 +76,7 @@ func (h *storeHandlers) HandoverKVStore(ctx context.Context, ns v1.NamespaceName
 	return *out.(*v1.KVStore), nil
 }
 
-// refuseLiveMarked refuses an API write to a KVStore, Bucket or SQLDatabase a live owner made, so a user's apply never
+// refuseLiveMarked refuses an API write to a KVStore, Bucket, SQLDatabase or Store a live owner made, so a user's apply never
 // lands under its maker's lifecycle; a marker naming a deleted maker stays editable (ADR-0178 Decision 6, ADR-0199
 // Decision 8, ADR-0248 Decision 3).
 func (h *storeHandlers) refuseLiveMarked(ctx context.Context, cur v1.Object) error {

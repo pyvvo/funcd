@@ -52,6 +52,12 @@ func rootObjects(w workload) []rootObject {
 				&v1.SQLDatabase{TypeMeta: tm(v1.KindSQLDatabase), ObjectMeta: meta(e.Name), Spec: e.SQLDatabaseSpec}, e.Deletion})
 		}
 	}
+	for i, d := range s.SecretDeclarations {
+		if d.Defines() {
+			out = append(out, rootObject{fmt.Sprintf("spec.secrets[%d]", i),
+				&v1.Secret{TypeMeta: tm(v1.KindSecret), ObjectMeta: meta(d.Name), Spec: d.StoreSpec()}, d.Deletion})
+		}
+	}
 	for i, e := range s.Lakes {
 		if e.Name != "" {
 			out = append(out, rootObject{fmt.Sprintf("spec.lakes[%d]", i),
@@ -72,7 +78,7 @@ func rootObjects(w workload) []rootObject {
 // that is missing or lacks a key, which no value of enters the message, so nothing is written while one is
 // incomplete; or an object of that name without w's marker (StoreNotOwned, never written).
 func (r *Reconciler) ensureRootEntries(ctx context.Context, w workload) (*gateFailure, error) {
-	gap, err := ownedstore.CheckSecrets(ctx, r.store, w.meta().Namespace, w.spec.SecretDeclarations)
+	gap, err := ownedstore.CheckSecrets(ctx, r.store, r.storeKeys, w.meta().Namespace, w.spec.SecretDeclarations)
 	if err != nil {
 		return nil, err
 	}

@@ -68,7 +68,7 @@ type busy struct {
 
 // Evidence is what the hold shows the operator (Decisions 1, 8): GET …/hold returns it, `funcdctl hold status` prints
 // it. Report is restore.json as written; runs and dead letters are <ns>/<name> and <ns>/<id>; Pending is, per
-// <ns>/<source>, the blob keys per event a release replays; Orphans, BucketOrphans, SQLOrphans (ADR-0232) and
+// <ns>/<source>, the blob keys per event a release replays; Orphans, SecretOrphans (ADR-0379), BucketOrphans, SQLOrphans (ADR-0232) and
 // AddonOrphans (ADR-0333) are data no object names, which the reclaims would drop; FunctionsNotReady are <ns>/<name>;
 // Namespaces are the per-namespace markers.
 type Evidence struct {
@@ -81,6 +81,7 @@ type Evidence struct {
 	DeadLetters       []string                  `json:"deadLetters,omitempty" doc:"The dead letters of every namespace, each as <namespace>/<id>. Nothing delivers them again by itself."`
 	Pending           map[string]map[string]int `json:"pending,omitempty" doc:"For each blob EventSource, as <namespace>/<name>, how many objects of each event the release fires, since the source has not seen them yet."`
 	Orphans           []string                  `json:"orphans,omitempty" doc:"The KV data that no object names: the prefix of each KVStore that does not exist, as <namespace>/<store>/, and of each table that its KVStore no longer declares, as <namespace>/<store>/<table>/. To keep that data, apply its object while the platform is held."`
+	SecretOrphans     []string                  `json:"secretOrphans,omitempty" doc:"The Secrets of type Store that do not exist and whose keys funcd still holds, each as <namespace>/<name>."`
 	BucketOrphans     []string                  `json:"bucketOrphans,omitempty" doc:"The Buckets that do not exist and whose objects funcd still holds, each as <namespace>/<name>."`
 	SQLOrphans        []string                  `json:"sqlOrphans,omitempty" doc:"The SQL databases that do not exist and whose directory funcd still holds, each as <namespace>/<name>."`
 	AddonOrphans      []string                  `json:"addonOrphans,omitempty" doc:"The add-on objects that do not exist and whose storage funcd still holds, each as <namespace>/<name>."`
@@ -95,7 +96,7 @@ type Evidence struct {
 // QuarantineEntry is one object's quarantined data (ADR-0288 Decision 4): a volume's Name is its Function. State is
 // moving, kept or returning; Until is when the sweep may delete a kept entry.
 type QuarantineEntry struct {
-	Kind      v1.Kind          `json:"kind" doc:"The kind of the object whose data the entry holds: KVStore, Bucket, SQLDatabase, Function for a local volume, or AddonObject for an add-on object's storage."`
+	Kind      v1.Kind          `json:"kind" doc:"The kind of the object whose data the entry holds: KVStore, Bucket, SQLDatabase, Secret for one of type Store, Function for a local volume, or AddonObject for an add-on object's storage."`
 	Namespace v1.NamespaceName `json:"namespace" doc:"The object's namespace."`
 	Name      v1.ObjectName    `json:"name" doc:"The object's name; for a volume, its Function's."`
 	Volume    v1.ObjectName    `json:"volume,omitempty" doc:"With kind Function, the name of the local volume."`

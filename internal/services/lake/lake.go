@@ -20,6 +20,7 @@ import (
 	"github.com/pyvvo/funcd/internal/auth"
 	"github.com/pyvvo/funcd/internal/controller"
 	"github.com/pyvvo/funcd/internal/edge/router"
+	"github.com/pyvvo/funcd/internal/ownedstore"
 	"github.com/pyvvo/funcd/internal/provider"
 	"github.com/pyvvo/funcd/internal/secrets"
 	"github.com/pyvvo/funcd/internal/store"
@@ -88,6 +89,8 @@ type ReconcilerDeps struct {
 	// Secrets resolves spec.bindings.secret → env (the Quack token, ADR-0057). nil ⇒ a service declaring
 	// spec.bindings.secret fails closed.
 	Secrets SecretResolver
+	// StoreKeys reports the keys a Store holds, for a declared one (ADR-0379 Decision 11); nil ⇒ no Store holds any.
+	StoreKeys ownedstore.StoreKeys
 	// DeveloperFor returns the PDP identity the secret reads are authorized as (ADR-0057). Defaulted
 	// to the namespace-scoped developer identity when Secrets is set and this is nil.
 	DeveloperFor func(ns v1.NamespaceName) auth.Identity
@@ -159,11 +162,12 @@ func orDefault(d, def time.Duration) time.Duration {
 // absent (deleted) ⇒ Teardown the engine.
 type Reconciler struct {
 	store        store.Store
-	prov         provider.Runtime
+	prov         *provider.Engines
 	logger       *slog.Logger
 	derive       func(kind v1.Kind, ns, name string) (access, secret string)
 	renewalAge   func(kind v1.Kind, ns, name string) time.Duration
 	secrets      SecretResolver
+	storeKeys    ownedstore.StoreKeys
 	developerFor func(ns v1.NamespaceName) auth.Identity
 	s3Endpoint   string
 	imageFor     func(string) string
@@ -216,10 +220,12 @@ func NewReconciler(d ReconcilerDeps) (*Reconciler, error) {
 	if period <= 0 {
 		period = controller.SupervisionPeriod
 	}
+	logger = logger.With("component", "services.lake.reconciler")
 	r := &Reconciler{
 		store:        d.Store,
-		prov:         d.Provider,
-		logger:       logger.With("component", "services.lake.reconciler"),
+		storeKeys:    d.StoreKeys,
+		prov:         provider.NewEngines(d.Provider, logger),
+		logger:       logger,
 		derive:       d.Derive,
 		renewalAge:   d.RenewalAge,
 		secrets:      d.Secrets,

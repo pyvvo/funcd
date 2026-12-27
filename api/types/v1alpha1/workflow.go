@@ -496,8 +496,8 @@ func (w *Workflow) validateOnFailure(op string, names map[ObjectName]bool) error
 
 // validateOwnedStores checks the root entries as an App checks its own (ADR-0248 Decision 1), that each table owner of
 // a store declared by name names a step, that each database owner names a step or a lake the root declares, which no
-// step may be named like (ADR-0250 Decision 1), and that a prefix's Function owner names a step and its Lake owner a
-// declared lake (ADR-0275).
+// step may be named like (ADR-0250 Decision 1), that a prefix's Function owner names a step and its Lake owner a
+// declared lake (ADR-0275), and that the owner of a Store it defines names a step (ADR-0379 Decision 8).
 func (w *Workflow) validateOwnedStores(op string, names map[ObjectName]bool) error {
 	s := &w.Spec
 	if err := validateNestedLakes(op, "spec.lakes", "a Workflow", s.Lakes); err != nil {
@@ -533,6 +533,11 @@ func (w *Workflow) validateOwnedStores(op string, names map[ObjectName]bool) err
 	for i := range s.SQLDatabases {
 		if off := ownerOff(s.SQLDatabases[i].Owner); s.SQLDatabases[i].Name != "" && off != "" {
 			return fault.Invalidf(op, "spec.sql[%d].owner %s %s", i, s.SQLDatabases[i].Owner, off)
+		}
+	}
+	for i, d := range s.SecretDeclarations {
+		if off := ownerOff(d.Owner); d.Defines() && off != "" {
+			return fault.Invalidf(op, "spec.secrets[%d].owner %s %s", i, d.Owner, off)
 		}
 	}
 	for i := range s.KVStores {

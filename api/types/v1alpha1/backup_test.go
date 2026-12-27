@@ -152,7 +152,7 @@ func TestRestoreValidate(t *testing.T) {
 		"no target":          {base(RestoreMember{Kind: KindBucket, Name: "b"}), "sets 0 targets"},
 		"lake as":            {base(RestoreMember{Kind: KindLake, Name: "lake", As: "x"}), "takes asLocation or inPlace"},
 		"store asLocation":   {base(RestoreMember{Kind: KindKVStore, Name: "s", AsLocation: &LakeLocation{Bucket: "b", Prefix: "p"}}), "takes as or inPlace"},
-		"other kind":         {base(RestoreMember{Kind: KindWorkflow, Name: "f", InPlace: true}), "want KVStore, Bucket, Lake, SQLDatabase, Function or an add-on's kind"},
+		"other kind":         {base(RestoreMember{Kind: KindWorkflow, Name: "f", InPlace: true}), "want KVStore, Bucket, Lake, SQLDatabase, Secret, Function or an add-on's kind"},
 		"add-on in place":    {base(RestoreMember{Kind: "IdentityProvider", Name: "login", InPlace: true}), ""},
 		"add-on as":          {base(RestoreMember{Kind: "IdentityProvider", Name: "login", As: "other"}), "restores in place only"},
 		"add-on asLocation":  {base(RestoreMember{Kind: "IdentityProvider", Name: "login", AsLocation: &LakeLocation{Bucket: "b", Prefix: "p"}}), "restores in place only"},

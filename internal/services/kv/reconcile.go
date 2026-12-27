@@ -46,12 +46,12 @@ type ReconcilerDeps struct {
 // status.tables/bindings + reclaim any table dropped from spec.tables[]; absent (deleted) ⇒
 // DropPrefix(<ns>/<name>/).
 type Reconciler struct {
-	store  store.Store
-	kv     PrefixManager
-	health *health.Prober
-	logger *slog.Logger
-	hold   hold.Gate
-	period time.Duration
+	store   store.Store
+	kv      PrefixManager
+	reclaim *Reclaimer
+	health  *health.Prober
+	logger  *slog.Logger
+	hold    hold.Gate
 }
 
 // NewReconciler builds the KVStore reconciler. Store is required; KV (the PrefixManager) is optional.
@@ -67,8 +67,9 @@ func NewReconciler(d ReconcilerDeps) (*Reconciler, error) {
 	if gate == nil {
 		gate = hold.Never
 	}
-	return &Reconciler{store: d.Store, kv: d.KV, health: d.Health, logger: logger.With("component", "services.kv.reconciler"), hold: gate,
-		period: d.QuarantinePeriod}, nil
+	logger = logger.With("component", "services.kv.reconciler")
+	return &Reconciler{store: d.Store, kv: d.KV, health: d.Health, logger: logger, hold: gate,
+		reclaim: NewReclaimer(KVStores, d.Store, d.KV, d.QuarantinePeriod, logger)}, nil
 }
 
 // Reconcile converges one KVStore. A present store reports status.tables (declared sub-domains) + status.bindings
@@ -123,72 +124,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 	return controller.Result{}, nil
 }
 
-// ReclaimDeleted moves into the quarantine the data of every <ns>/<store>/ prefix whose KVStore no longer exists
-// (ADR-0288): a delete committed before a crash or a stop never reaches Reconcile's NotFound (issue #708, ADR-0170
-// "also across a crash"), and a restore may bring back data its metastore names no object for. Run it before the
-// controller and the control plane start, so no store of the same name is created meanwhile. It then writes kept
-// each moving entry with nothing left to move. A key whose first two segments are not DNS labels belongs to another
-// user of the KV substrate (the eventing watermarks, the quarantine) and is left alone.
+// ReclaimDeleted is Reclaimer.ReclaimDeleted for the KVStores.
 func (r *Reconciler) ReclaimDeleted(ctx context.Context, now time.Time) error {
-	if r.kv == nil {
-		return nil
-	}
-	deleted, err := r.deletedStores(ctx)
-	errs := []error{err}
-	q := r.Quarantine()
-	for _, d := range deleted {
-		ref := storeRef(d.Namespace, d.Name)
-		e, merr := q.Move(ctx, ref, now)
-		if merr != nil {
-			errs = append(errs, merr)
-			continue
-		}
-		attrs := []slog.Attr{slog.String("namespace", string(d.Namespace)), slog.String("name", string(d.Name))}
-		if r.period > 0 {
-			attrs = append(attrs, slog.String("until", e.Until(r.period).Format(time.RFC3339)))
-		}
-		r.logger.LogAttrs(ctx, slog.LevelWarn, "moved the data of a KVStore with no object into the quarantine", attrs...)
-	}
-	errs = append(errs, q.settle(ctx))
-	return errors.Join(errs...)
+	return r.reclaim.ReclaimDeleted(ctx, now)
 }
 
-// deletedStores lists each <ns>/<store>/ prefix holding data whose KVStore does not exist, with the errors of the
-// lookups it could not make. A key whose first two segments are not DNS labels belongs to another user of the KV
-// substrate and is left alone.
-func (r *Reconciler) deletedStores(ctx context.Context) ([]v1.ObjectRef, error) {
-	const op = "services.kv.ReclaimDeleted"
-	if r.kv == nil {
-		return nil, nil
-	}
-	keys, err := r.kv.List(ctx, "")
-	if err != nil {
-		return nil, fault.Wrapf(err, fault.KindOf(err), op, "list keys")
-	}
-	checked := map[string]bool{}
-	var out []v1.ObjectRef
-	var errs []error
-	for _, k := range keys {
-		parts := strings.SplitN(k, "/", 3)
-		if len(parts) < 3 {
-			continue
-		}
-		ns, name := v1.NamespaceName(parts[0]), v1.ObjectName(parts[1])
-		sp := storePrefix(ns, name)
-		if checked[sp] || ns.Validate() != nil || name.Validate() != nil {
-			continue
-		}
-		checked[sp] = true
-		_, gerr := r.store.Get(ctx, v1.KindKVStore.GVK(), ns, name)
-		switch {
-		case fault.KindOf(gerr) == fault.NotFound:
-			out = append(out, v1.ObjectRef{Kind: v1.KindKVStore, Namespace: ns, Name: name})
-		case gerr != nil:
-			errs = append(errs, fault.Wrapf(gerr, fault.KindOf(gerr), op, "get kvstore %s/%s", ns, name))
-		}
-	}
-	return out, errors.Join(errs...)
-}
+// Quarantine is the KVStores' quarantine.
+func (r *Reconciler) Quarantine() Quarantine { return r.reclaim.Quarantine() }
 
 // Orphans lists what the reclaims would drop (ADR-0206 Decision 6): the prefix of each store whose KVStore does
 // not exist, then each table prefix of a KVStore that no longer declares the table.
@@ -196,7 +138,7 @@ func (r *Reconciler) Orphans(ctx context.Context) ([]string, error) {
 	if r.kv == nil {
 		return nil, nil
 	}
-	deleted, err := r.deletedStores(ctx)
+	deleted, err := r.reclaim.Deleted(ctx)
 	errs := []error{err}
 	var out []string
 	for _, d := range deleted {
@@ -301,6 +243,4 @@ func (r *Reconciler) MapFunction(ctx context.Context, obj v1.Object) []controlle
 }
 
 // storePrefix is "<ns>/<store>/" (ADR-0072/0073).
-func storePrefix(ns v1.NamespaceName, store v1.ObjectName) string {
-	return string(ns) + "/" + string(store) + "/"
-}
+func storePrefix(ns v1.NamespaceName, store v1.ObjectName) string { return KVStores.Prefix(ns, store) }

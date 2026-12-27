@@ -34,6 +34,7 @@ func (*holdPlatform) Counts(context.Context) (map[v1.Kind]int, error) { return m
 func (*holdPlatform) Orphans(context.Context) ([]string, error) {
 	return []string{"default/gone/"}, nil
 }
+func (*holdPlatform) SecretOrphans(context.Context) ([]v1.ObjectRef, error) { return nil, nil }
 func (*holdPlatform) BucketOrphans(context.Context) ([]v1.ObjectRef, error) { return nil, nil }
 func (*holdPlatform) SQLOrphans(context.Context) ([]v1.ObjectRef, error) {
 	return []v1.ObjectRef{{Kind: v1.KindSQLDatabase, Namespace: "default", Name: "gone-db"}}, nil

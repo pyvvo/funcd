@@ -4,7 +4,7 @@ title: "Secret spec and handler API"
 description: "Every field of Secret, then the methods a handler calls on ctx.secret."
 ---
 
-This page lists the spec fields of Secret, each with its type, its limits and its description. The [Platform page](../../../platform/services/secrets.md) explains the concept, and the `metadata` of every kind is [the same](../../common-definitions.md#objectmeta).
+This page lists the spec and status fields of Secret, each with its type, its limits and its description. The [Platform page](../../../platform/services/secrets.md) explains the concept, and the `metadata` of every kind is [the same](../../common-definitions.md#objectmeta).
 
 ## Secret
 
@@ -18,9 +18,10 @@ This page lists the spec fields of Secret, each with its type, its limits and it
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
-| `data` | map of string to string | The Secret's values by key, each in base64. Each key is an environment-variable name: a letter or an underscore, then letters, digits and underscores; a key that starts with FUNCD\_ never reaches a workload. Each value must be UTF-8 text with no NUL byte: a Function or a Lake that binds a Secret holding another value does not start. |
-| `owner` | object, [`Secret.spec.owner`](#secretspecowner) | The one Function or Job that may write the Secret's keys through ctx.secret, in its namespace, named with its kind, besides the writers that a RolesAssignment names, such as the Secret Data Writer role. The owner writes only while it binds the Secret. With no owner, only those writers can write it. An apply of the Secret replaces its data, keys a workload wrote included. |
-| `type` | string, one of `Opaque` | funcd does not read it. |
+| `data` | map of string to string | Only for type Opaque: the Secret's values by key, each in base64. Only a person writes them: no workload does. Each key is an environment-variable name: a letter or an underscore, then letters, digits and underscores; a key that starts with FUNCD\_ never reaches a workload. Each value must be UTF-8 text with no NUL byte: a Function or a Lake that binds a Secret holding another value does not start. |
+| `owner` | object, [`Secret.spec.owner`](#secretspecowner) | Only for type Store: the one Function or Job that may write the Store's keys through ctx.secret, in its namespace, named with its kind, besides the writers that a RolesAssignment names, such as the Secret Data Writer role. The owner writes only while it binds the Store. With no owner, only those writers can write it. |
+| `quota` | object, [`Secret.spec.quota`](#secretspecquota) | Only for type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Opaque`, `Store` | Opaque, the default, for configuration that people write in data, or Store for what workloads write. A Store starts empty, its values are encrypted at rest, no API shows them, and an apply changes none of them. The type of an existing Secret never changes. |
 
 ### `Secret.spec.owner`
 
@@ -28,6 +29,23 @@ This page lists the spec fields of Secret, each with its type, its limits and it
 | --- | --- | --- |
 | `kind` | string, required, one of `Function`, `Lake`, `Job` | The workload's kind. A Function, a Lake and a Job may share a name, so the kind says which one it is; each field names the kinds it accepts. |
 | `name` | string, required, a DNS-1123 label | The workload's name, in the object's namespace. |
+
+### `Secret.spec.quota`
+
+| Field | Type and limits | Description |
+| --- | --- | --- |
+| `maxBytes` | integer, at least 0 | The same cap as a number of bytes. Set maxSize or maxBytes, not both. |
+| `maxKeyBytes` | integer, 0 to 64000 | The longest key, in bytes. 0 means 1024 (1 KiB). |
+| `maxSize` | string, a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB) | The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap. |
+| `maxValueBytes` | integer, 0 to 1048576 | The largest value a write may store, in bytes. 0 means 1048576 (1 MiB). |
+
+### `Secret.status`
+
+| Field | Type and limits | Description |
+| --- | --- | --- |
+| `conditions` | array of [Condition](../../common-definitions.md#condition) | The conditions that explain the phase. |
+| `observedGeneration` | integer | The generation of the spec that funcd last acted on. |
+| `phase` | string, one of `Pending`, `Deploying`, `Ready`, `Idle`, `Degraded`, `Failed`, `Terminating` | Where the object is in its lifecycle. |
 
 ## Handler API
 
@@ -41,10 +59,10 @@ The Secrets that the function binds. get and list read their keys and values at 
 
 | Method | What it does |
 | --- | --- |
-| `get(key: string): Promise<string \| undefined>` | The key's value, or undefined when no bound Secret holds the key, the key starts with FUNCD\_, or a bound Secret does not exist. When two Secrets hold the key, the later one in spec.bindings.secret wins. Fails with the HTTP status 403 when a Policy forbids the function to read a bound Secret. |
-| `list(): Promise<string[]>` | The keys that the bound Secrets hold, sorted, except a key that starts with FUNCD\_. Fails with the HTTP status 403 when a Policy forbids the function to read a bound Secret, and 404 when a bound Secret does not exist. |
-| `put(binding: string, key: string, value: string): Promise<void>` | Writes key in Secret `binding`, which the function binds and may write: its owner, or a principal a writer role names. Every function that binds it reads the value at its next read. Fails with the HTTP status 403 when the function does not bind the Secret or may not write it, 404 when the Secret does not exist, 400 when the key or the value breaks a Secret's rules, 413 when the request passes 1 MiB, and 409 when the Secret changed under each of 5 attempts to write it. |
-| `del(binding: string, key: string): Promise<void>` | Removes key from Secret `binding`, which the function binds and may write, as for put; a key that the Secret lacks is no error. Fails with the HTTP status 403 when the function does not bind the Secret or may not write it, 404 when the Secret does not exist, and 409 when the Secret changed under each of 5 attempts to write it. |
+| `get(key: string): Promise<string \| undefined>` or `get(binding: string, key: string): Promise<string \| undefined>` | The key's value among the bound config Secrets, or undefined when none of them holds it or the key starts with FUNCD\_. When two Secrets hold the key, the later one in spec.bindings.secret wins. A key of a Store is read only by naming the Store. Fails with the HTTP status 403 when a bound Secret does not exist, or when a Policy forbids the function to read one. The value of `key` in the bound Secret `binding`, or undefined when that Secret holds no such key. Fails with the HTTP status 403 when the function does not bind the Secret or may not read it, or when the Secret does not exist, and 503 when a Store is not Ready, with its reason. |
+| `list(): Promise<string[]>` or `list(binding: string, prefix?: string): Promise<string[]>` | The keys that the bound config Secrets hold, sorted, except a key that starts with FUNCD\_. Fails with the HTTP status 403 when a bound Secret does not exist, or when a Policy forbids the function to read one. The keys of the bound Secret `binding` that start with `prefix`, sorted; every key when prefix is left out. Fails as a get that names the Secret. |
+| `put(binding: string, key: string, value: string): Promise<void>` | Writes key in the Store `binding`, which the function binds and may write: its owner, or a principal a writer role names. Every function that binds the Store reads the value at its next read. Fails with the HTTP status 403 when the function does not bind the Secret or may not write it, when the Secret does not exist, or when it is a config Secret, which only a person changes; 400 when the value is not text; 413 when the key or the value passes the Store's limits, 507 when the Store passes its quota, and 503 when the Store is not Ready. |
+| `del(binding: string, key: string): Promise<void>` | Removes key from the Store `binding`, which the function binds and may write, as for put; a key that the Store does not hold is no error. Fails with the HTTP statuses 403 and 503 as put does. |
 
 Each method here that calls funcd can also fail with the status 500 and the problem type `urn:funcd:problem:internal`, when funcd meets an error that it did not expect; funcd logs its cause.
 
@@ -53,25 +71,38 @@ When funcd refuses a call, the method fails with an error that holds funcd's sta
 | Method | Status | Problem type | When | What to do |
 | --- | --- | --- | --- | --- |
 | `get` | 400 | `urn:funcd:problem:invalid` | A Secret's value is not UTF-8 text, or it holds a NUL byte. | Store the value as UTF-8 text with no NUL byte, such as in base64. |
+| `get` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `get` | 403 | `urn:funcd:problem:forbidden` | A Policy forbids the Function to read a Secret that it binds. | Change or remove the Policy that forbids secret::read on the Secret. |
+| `get` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `get` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
+| `get` | 413 | `urn:funcd:problem:payload-too-large` | The key is longer than the longest key that any store can hold. | Use a shorter key. |
+| `get` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
 | `list` | 400 | `urn:funcd:problem:invalid` | A Secret's value is not UTF-8 text, or it holds a NUL byte. | Store the value as UTF-8 text with no NUL byte, such as in base64. |
+| `list` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `list` | 403 | `urn:funcd:problem:forbidden` | A Policy forbids the Function to read a Secret that it binds. | Change or remove the Policy that forbids secret::read on the Secret. |
-| `list` | 404 | `urn:funcd:problem:not-found` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
-| `list` | 404 | `urn:funcd:problem:not-found` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
-| `put` | 400 | `urn:funcd:problem:invalid` | The body of the write is not &#123;"value": "&lt;text&gt;"&#125;, as when the value is not a string. | Write the value as a string. |
+| `list` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `list` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
+| `list` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
 | `put` | 400 | `urn:funcd:problem:invalid` | A Secret's value is not UTF-8 text, or it holds a NUL byte. | Store the value as UTF-8 text with no NUL byte, such as in base64. |
-| `put` | 400 | `urn:funcd:problem:invalid` | The key is not an environment-variable name: a letter or an underscore, then letters, digits and underscores. | Use such a key. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `put` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
-| `put` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Secret, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Secret's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
-| `put` | 404 | `urn:funcd:problem:not-found` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
-| `put` | 404 | `urn:funcd:problem:not-found` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
-| `put` | 409 | `urn:funcd:problem:conflict` | The Secret changed under each attempt to write it, as when other writes of it run at the same time. | Retry the write. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | The Secret holds configuration, which only a person changes; no owner and no role lets a workload write it. | Write to a Secret with spec.type: Store, or have a person change this one. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Store, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Store's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
 | `put` | 413 | `urn:funcd:problem:payload-too-large` | The request's body is larger than the local API takes for the call. | Send a smaller body. |
+| `put` | 413 | `urn:funcd:problem:payload-too-large` | The value is larger than the store's spec.quota.maxValueBytes. | Write a smaller value, or raise the store's spec.quota.maxValueBytes. |
+| `put` | 413 | `urn:funcd:problem:payload-too-large` | The key is longer than the store's spec.quota.maxKeyBytes. | Use a shorter key, or raise the store's spec.quota.maxKeyBytes. |
+| `put` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
+| `put` | 503 | `urn:funcd:problem:unavailable` | funcd could not read the store's quota or measure what the store holds. | Retry the write. |
+| `put` | 507 | `urn:funcd:problem:insufficient-storage` | funcd's data filesystem is below storage.minFreeSize, or the write would take it there. | Free space on the data filesystem, then retry; reads and deletes still work. |
+| `put` | 507 | `urn:funcd:problem:insufficient-storage` | The write would take what a store or a prefix of a Bucket holds past its quota; the detail names which one. | Delete data to make room, or raise that quota: the store's spec.quota, or the quota of the prefix in its Bucket's spec.prefixes. |
+| `del` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `del` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
-| `del` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Secret, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Secret's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
-| `del` | 404 | `urn:funcd:problem:not-found` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
-| `del` | 404 | `urn:funcd:problem:not-found` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
-| `del` | 409 | `urn:funcd:problem:conflict` | The Secret changed under each attempt to write it, as when other writes of it run at the same time. | Retry the write. |
+| `del` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `del` | 403 | `urn:funcd:problem:forbidden` | The Secret holds configuration, which only a person changes; no owner and no role lets a workload write it. | Write to a Secret with spec.type: Store, or have a person change this one. |
+| `del` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Store, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Store's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
+| `del` | 413 | `urn:funcd:problem:payload-too-large` | The key is longer than the longest key that any store can hold. | Use a shorter key. |
+| `del` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
 
 #### Python
 
@@ -79,10 +110,10 @@ The Secrets that the function binds. ``get`` and ``list`` read their keys and va
 
 | Method | What it does |
 | --- | --- |
-| `get(key: str) -> str \| None` | The key's value, or ``None`` when no bound Secret holds the key, the key starts with ``FUNCD_``, or a bound Secret does not exist. When two Secrets hold the key, the later one in ``spec.bindings.secret`` wins. Fails with the HTTP status 403 when a Policy forbids the function to read a bound Secret. |
-| `list() -> list[str]` | The keys that the bound Secrets hold, sorted, except a key that starts with ``FUNCD_``. Fails with the HTTP status 403 when a Policy forbids the function to read a bound Secret, and 404 when a bound Secret does not exist. |
-| `put(binding: str, key: str, value: str) -> None` | Writes key in Secret ``binding``, which the function binds and may write: its owner, or a principal a writer role names. Every function that binds it reads the value at its next read. Fails with the HTTP status 403 when the function does not bind the Secret or may not write it, 404 when the Secret does not exist, 400 when the key or the value breaks a Secret's rules, 413 when the request passes 1 MiB, and 409 when the Secret changed under each of 5 attempts to write it. |
-| `delete(binding: str, key: str) -> None` | Removes key from Secret ``binding``, which the function binds and may write, as for ``put``; a key that the Secret lacks is no error. Fails with the HTTP status 403 when the function does not bind the Secret or may not write it, 404 when the Secret does not exist, and 409 when the Secret changed under each of 5 attempts to write it. |
+| `get(key: str) -> str \| None` or `get(binding: str, key: str) -> str \| None` | With one argument, the key's value among the bound config Secrets, or ``None`` when none of them holds it or the key starts with ``FUNCD_``; when two Secrets hold the key, the later one in ``spec.bindings.secret`` wins. With two, the value of ``key`` in the bound Secret ``binding``, or ``None`` when that Secret holds no such key: a key of a Store is read only so. Fails with the HTTP status 403 when a Secret it reads does not exist or is not bound, or when a Policy forbids the function to read it, and 503 when a Store is not Ready, with its reason. |
+| `list() -> list[str]` or `list(binding: str, prefix: str = '') -> list[str]` | With no argument, the keys that the bound config Secrets hold, sorted, except a key that starts with ``FUNCD_``. With one or two, the keys of the bound Secret ``binding`` that start with ``prefix``, sorted. Fails as ``get`` does. |
+| `put(binding: str, key: str, value: str) -> None` | Writes key in the Store ``binding``, which the function binds and may write: its owner, or a principal a writer role names. Every function that binds the Store reads the value at its next read. Fails with the HTTP status 403 when the function does not bind the Secret or may not write it, when the Secret does not exist, or when it is a config Secret, which only a person changes; 400 when the value is not text; 413 when the key or the value passes the Store's limits, 507 when the Store passes its quota, and 503 when the Store is not Ready. |
+| `delete(binding: str, key: str) -> None` | Removes key from the Store ``binding``, which the function binds and may write, as for ``put``; a key that the Store does not hold is no error. Fails with the HTTP statuses 403 and 503 as ``put`` does. |
 
 Each method here that calls funcd can also fail with the status 500 and the problem type `urn:funcd:problem:internal`, when funcd meets an error that it did not expect; funcd logs its cause.
 
@@ -91,25 +122,38 @@ When funcd refuses a call, the method fails with an error that holds funcd's sta
 | Method | Status | Problem type | When | What to do |
 | --- | --- | --- | --- | --- |
 | `get` | 400 | `urn:funcd:problem:invalid` | A Secret's value is not UTF-8 text, or it holds a NUL byte. | Store the value as UTF-8 text with no NUL byte, such as in base64. |
+| `get` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `get` | 403 | `urn:funcd:problem:forbidden` | A Policy forbids the Function to read a Secret that it binds. | Change or remove the Policy that forbids secret::read on the Secret. |
+| `get` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `get` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
+| `get` | 413 | `urn:funcd:problem:payload-too-large` | The key is longer than the longest key that any store can hold. | Use a shorter key. |
+| `get` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
 | `list` | 400 | `urn:funcd:problem:invalid` | A Secret's value is not UTF-8 text, or it holds a NUL byte. | Store the value as UTF-8 text with no NUL byte, such as in base64. |
+| `list` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `list` | 403 | `urn:funcd:problem:forbidden` | A Policy forbids the Function to read a Secret that it binds. | Change or remove the Policy that forbids secret::read on the Secret. |
-| `list` | 404 | `urn:funcd:problem:not-found` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
-| `list` | 404 | `urn:funcd:problem:not-found` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
-| `put` | 400 | `urn:funcd:problem:invalid` | The body of the write is not &#123;"value": "&lt;text&gt;"&#125;, as when the value is not a string. | Write the value as a string. |
+| `list` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `list` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
+| `list` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
 | `put` | 400 | `urn:funcd:problem:invalid` | A Secret's value is not UTF-8 text, or it holds a NUL byte. | Store the value as UTF-8 text with no NUL byte, such as in base64. |
-| `put` | 400 | `urn:funcd:problem:invalid` | The key is not an environment-variable name: a letter or an underscore, then letters, digits and underscores. | Use such a key. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `put` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
-| `put` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Secret, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Secret's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
-| `put` | 404 | `urn:funcd:problem:not-found` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
-| `put` | 404 | `urn:funcd:problem:not-found` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
-| `put` | 409 | `urn:funcd:problem:conflict` | The Secret changed under each attempt to write it, as when other writes of it run at the same time. | Retry the write. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | The Secret holds configuration, which only a person changes; no owner and no role lets a workload write it. | Write to a Secret with spec.type: Store, or have a person change this one. |
+| `put` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Store, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Store's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
 | `put` | 413 | `urn:funcd:problem:payload-too-large` | The request's body is larger than the local API takes for the call. | Send a smaller body. |
+| `put` | 413 | `urn:funcd:problem:payload-too-large` | The value is larger than the store's spec.quota.maxValueBytes. | Write a smaller value, or raise the store's spec.quota.maxValueBytes. |
+| `put` | 413 | `urn:funcd:problem:payload-too-large` | The key is longer than the store's spec.quota.maxKeyBytes. | Use a shorter key, or raise the store's spec.quota.maxKeyBytes. |
+| `put` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
+| `put` | 503 | `urn:funcd:problem:unavailable` | funcd could not read the store's quota or measure what the store holds. | Retry the write. |
+| `put` | 507 | `urn:funcd:problem:insufficient-storage` | funcd's data filesystem is below storage.minFreeSize, or the write would take it there. | Free space on the data filesystem, then retry; reads and deletes still work. |
+| `put` | 507 | `urn:funcd:problem:insufficient-storage` | The write would take what a store or a prefix of a Bucket holds past its quota; the detail names which one. | Delete data to make room, or raise that quota: the store's spec.quota, or the quota of the prefix in its Bucket's spec.prefixes. |
+| `delete` | 403 | `urn:funcd:problem:forbidden` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
 | `delete` | 403 | `urn:funcd:problem:forbidden` | The Function's spec.bindings.secret does not list the Secret. | Add the Secret to spec.bindings.secret, or write a Secret that the Function binds. |
-| `delete` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Secret, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Secret's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
-| `delete` | 404 | `urn:funcd:problem:not-found` | The calling Function no longer exists, so it binds no Secret. | Call from a Function that exists; a deleted Function's worker stops. |
-| `delete` | 404 | `urn:funcd:problem:not-found` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
-| `delete` | 409 | `urn:funcd:problem:conflict` | The Secret changed under each attempt to write it, as when other writes of it run at the same time. | Retry the write. |
+| `delete` | 403 | `urn:funcd:problem:forbidden` | A Secret that the Function binds does not exist. | Create the Secret, or remove it from the Function's spec.bindings.secret. |
+| `delete` | 403 | `urn:funcd:problem:forbidden` | The Secret holds configuration, which only a person changes; no owner and no role lets a workload write it. | Write to a Secret with spec.type: Store, or have a person change this one. |
+| `delete` | 403 | `urn:funcd:problem:forbidden` | The Function does not own the Store, no RolesAssignment makes it a writer, or a Policy forbids the write. | Write from the Store's owner, or grant the Function secret::write with a RolesAssignment, such as the Secret Data Writer role. |
+| `delete` | 413 | `urn:funcd:problem:payload-too-large` | The key is longer than the longest key that any store can hold. | Use a shorter key. |
+| `delete` | 503 | `urn:funcd:problem:unavailable` | The server cannot keep a Store's values: it has no key to encrypt them with, or its KV engine keeps them in memory only. | Set the configuration key that the message names, and restart funcd. |
 
 ## HTTP API
 

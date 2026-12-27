@@ -1,14 +1,15 @@
 ---
 # An App's rollout with a stack (ADR-0357 Decisions 1 to 4). The App's latest revision holds an engineless part, the
-# stack, whose change waits for a person's approval; a part that reads the stack's outputs from the Secret the stack's
+# stack, whose change waits for a person's approval; a part that reads the stack's outputs from the Store the stack's
 # Job owns; another part, which boots after the stamp; an older part that the revision drops; and, in one of the two
 # Apps explored, a post-hook. A pass writes the reader once the outputs exist, which restarts the deadline, and the
 # reader is then Pending until it is ready; a pass switches the revision when it wrote no part and no part is Pending,
 # and fails it once the deadline passed while one is. In a later pass that writes nothing, while no part is Lagging or
 # Pending, it starts the post-hook and prunes. A person may approve the stack's run, which applies the change and
-# writes the outputs. Environment: the controller runs one pass of an App at a time, so a pass is one step; the
-# Secret's and the parts' watches bring a pass after each write (fair); a written part turns ready within BOOT ticks,
-# runtime.bootTimeout, less than the deadline's DEADLINE, app.upgradeTimeout (ADR-0200 Decision 10); the clock is Tick.
+# writes the outputs. Environment: the controller runs one pass of an App at a time, so a pass is one step; a part's
+# write brings one through its watch and an output's within runtime.supervisionPeriod, since it changes no object
+# (ADR-0379 Decision 11), both fair; a written part turns ready within BOOT ticks, runtime.bootTimeout, less than the
+# deadline's DEADLINE, app.upgradeTimeout (ADR-0200 Decision 10); the clock is Tick.
 # A stop or a Conflict between a pass's writes is not modeled: the next pass reads the end of a wait from the stored App
 # status (ADR-0357 Decision 3). Left out: the parts funcd runs, judged by ADR-0199 as before; tests hold them.
 deadlock_detection: false
@@ -59,7 +60,7 @@ atomic action Approve:
     require not approved
     approved = True
 
-# The approved run applies the change, and the runtime writes the outputs into the Job's Secret.
+# The approved run applies the change, and the runtime writes the outputs into the Job's Store.
 atomic fair action Apply:
     require approved and not applied
     applied = True

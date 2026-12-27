@@ -118,3 +118,19 @@ func TestKVBackupRows(t *testing.T) {
 	inherited.Kvstore.Backup.Enabled = false
 	require.Equal(t, "backup.encryption.none", first(inherited).Key, "without the KV export it is")
 }
+
+// ADR-0379 Decision 5: with secrets.allowUnencryptedStores and no Secrets key, an unsealed KV export is refused, naming
+// the key of the block it comes from; a Secrets key or recipients lift it.
+func TestUnsealedKVExportOfPlainStores(t *testing.T) {
+	t.Parallel()
+	c := kvOn(t)
+	c.Kvstore.Backup.Target, c.Kvstore.Backup.Encryption.None = "s3://k", true
+	require.Empty(t, c.CheckBackup())
+	c.Secrets.AllowUnencryptedStores = true
+	require.Equal(t, "kvstore.backup.encryption.none", c.CheckBackup()[0].Key)
+	require.True(t, c.CheckBackup()[0].Error)
+	c.Secrets.EncryptionKeyFile = "/etc/funcd/secret.key"
+	require.Empty(t, c.CheckBackup())
+	c.Secrets.EncryptionKeyFile, c.Kvstore.Backup.Encryption.None, c.Kvstore.Backup.Encryption.Recipients = "", false, []string{"a", "b"}
+	require.Empty(t, c.CheckBackup())
+}

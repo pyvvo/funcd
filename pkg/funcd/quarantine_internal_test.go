@@ -245,6 +245,37 @@ func TestScenarioQuarantineReturned(t *testing.T) {
 	}
 }
 
+// ADR-0379 Decision 9: the entries of a deleted Store return into a Store of its name, never into a config Secret that
+// took the name.
+func TestQuarantinedStoreReturnsIntoAStoreOnly(t *testing.T) {
+	t.Parallel()
+	w := newQWorld(t, fileStore(t))
+	const record = ".secret/default/tokens/refresh"
+	require.NoError(t, w.kv.Put(t.Context(), record, []byte("\x00kept")))
+	r := w.start(t)
+	require.Empty(t, w.kvKeys(t, ".secret/default/tokens/"), "a start puts the entries of no Store aside")
+	secret := func(spec v1.SecretSpec) *v1.Secret {
+		return &v1.Secret{TypeMeta: v1.TypeMeta{APIVersion: v1.KindSecret.GVK().APIVersion(), Kind: v1.KindSecret},
+			ObjectMeta: v1.ObjectMeta{Name: "tokens", Namespace: "default", ResourceGroup: "rg1"}, Spec: spec}
+	}
+	q := hold.QuarantineReturn{Kind: v1.KindSecret, Namespace: "default", Name: "tokens"}
+
+	r.apply(t, secret(v1.SecretSpec{Data: map[string][]byte{"K": []byte("v")}}))
+	err := r.admin.ReturnQuarantined(r.ctx, q)
+	require.Equal(t, fault.Conflict, fault.KindOf(err), "%v", err)
+	require.ErrorContains(t, err, "holds configuration")
+	require.Empty(t, w.kvKeys(t, ".secret/default/tokens/"))
+
+	require.NoError(t, r.admin.Delete(r.ctx, v1.KindSecret, "default", "tokens"))
+	r.apply(t, secret(v1.SecretSpec{Type: v1.SecretTypeStore}))
+	require.NoError(t, r.admin.ReturnQuarantined(r.ctx, q))
+	got, found, err := w.kv.Get(r.ctx, record)
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "\x00kept", string(got))
+	require.Empty(t, r.quarantine(t))
+}
+
 // refusingMover is a blob store whose every prefix move fails.
 type refusingMover struct{ blob.Bucket }
 

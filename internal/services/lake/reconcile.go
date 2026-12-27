@@ -80,10 +80,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 	// ADR-0251: the declared Secrets hold their keys, and the Buckets and ConfigMaps defined by name are written with
 	// this lake's marker, before any binding resolves.
 	reason, msg, rerr := r.ensureRootEntries(ctx, cs)
-	if rerr != nil {
+	run, kept, rerr := r.prov.OrKept(ctx, &cs.ObjectMeta, nil, rerr)
+	switch {
+	case fault.KindOf(rerr) == fault.Unavailable: // a declared key that cannot be looked up for now
+		return r.holdNotReady(ctx, cs, "BindingResolveFailed", rerr.Error(), r.referentPoll)
+	case rerr != nil:
 		return controller.Result{}, rerr
-	}
-	if reason != "" {
+	case reason != "":
 		return r.holdNotReady(ctx, cs, reason, msg, r.referentPoll)
 	}
 
@@ -102,13 +105,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 
 	// Resolve the engine env (the bindings ADR-0087 injects) BEFORE converging. A secret/config
 	// resolution failure holds the service not-Ready (BindingResolveFailed), no engine running —
-	// the same fail-closed posture the Function secret gate uses (ADR-0057).
-	env, berr := r.engineEnv(ctx, cs)
+	// the same fail-closed posture the Function secret gate uses (ADR-0057) — but for a Store that
+	// cannot be read for now, which stops no engine that runs (ADR-0379 Decision 11).
+	var berr error
+	if !kept {
+		var env map[string]string
+		env, berr = r.engineEnv(ctx, cs)
+		run, kept, berr = r.prov.OrKept(ctx, &cs.ObjectMeta, env, berr)
+	}
 	if berr != nil {
 		// No ConfigMap, Secret or Policy event reconciles a Lake, so a binding applied later, or a forbid lifted
 		// (ADR-0321 Decision 5), is found only by a requeue.
 		var requeue time.Duration
-		if k := fault.KindOf(berr); k == fault.NotFound || k == fault.Forbidden {
+		if k := fault.KindOf(berr); k == fault.NotFound || k == fault.Forbidden || k == fault.Unavailable {
 			requeue = r.referentPoll
 		}
 		return r.holdNotReady(ctx, cs, "BindingResolveFailed", berr.Error(), requeue)
@@ -126,7 +135,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 		Ref:       provider.ProviderRef{Namespace: cs.Namespace, Name: cs.Name},
 		Image:     r.imageFor(DuckDBRuntime),
 		Port:      enginePort,
-		Env:       env,
+		Env:       run.Env,
 		Readiness: provider.ReadinessProbe{Path: "/", ExpectStatus: 200},
 		Replicas:  1, // pinned single writer (no scale-to-zero), ADR-0087
 		Resources: provider.ResourceSpec{CPU: cs.Spec.Resources.CPU, Memory: cs.Spec.Resources.Memory},
@@ -166,6 +175,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 		// An engine that cannot be (re)created is not Ready: write that before failing the pass, else the last Ready
 		// status and the dead engine's endpoint outlive it (issue #104).
 		st = provider.ProviderStatus{Reason: "EngineConvergeFailed"}
+	} else {
+		r.prov.Keep(spec.Ref, run)
 	}
 
 	// Reflect the provider status. status.Function is KEPT (ADR-0086 API shape) — repointed at the
@@ -190,7 +201,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 			}
 			purl, perr := r.proxy.Ensure(
 				auth.EntityRef{Type: v1.KindLake, Namespace: cs.Namespace, Name: cs.Name},
-				"http://"+st.Address, env[quackTokenEnvKey], saveURL)
+				"http://"+st.Address, run.Env[quackTokenEnvKey], saveURL)
 			if perr != nil {
 				return controller.Result{}, fault.Wrapf(perr, fault.KindOf(perr), op, "ensure lake proxy %s/%s", cs.Namespace, cs.Name)
 			}
@@ -198,8 +209,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 			endpoint = purl
 		}
 		cs.Status.Endpoint = endpoint
-		cs.Status.Phase, cs.Status.ObservedGeneration = v1.PhaseReady, cs.Generation
-		cs.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionTrue, ObservedGeneration: cs.Generation})
+		cs.Status.Phase, cs.Status.ObservedGeneration = v1.PhaseReady, run.Generation
+		cs.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionTrue, ObservedGeneration: run.Generation})
 		r.setCatalogSaved(ctx, cs, st.Report)
 		// ADR-0138: OPT-IN external edge exposure — program an edge entry to the PEP PROXY (proxyURL,
 		// never the raw engine) when spec.ingress is set; clear it otherwise. Requires the proxy (the
@@ -227,8 +238,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 		if reason == "" {
 			reason = "EngineNotReady"
 		}
-		cs.Status.Phase, cs.Status.ObservedGeneration = v1.PhasePending, cs.Generation
-		cs.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionFalse, Reason: reason, ObservedGeneration: cs.Generation})
+		cs.Status.Phase, cs.Status.ObservedGeneration = v1.PhasePending, run.Generation
+		cs.Status.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionFalse, Reason: reason, ObservedGeneration: run.Generation})
 	}
 	if _, uerr := r.store.Update(ctx, cs); uerr != nil {
 		return controller.Result{}, retryOnConflict(uerr, op)
@@ -248,6 +259,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 		// reconciler does while a worker boots (ADR-0030). Without this the Lake would stay
 		// Pending until an unrelated watch event, never auto-progressing to Ready.
 		return controller.Result{RequeueAfter: r.enginePoll}, nil
+	}
+	if kept {
+		return controller.Result{RequeueAfter: r.referentPoll}, nil // no event says that the Store is readable again
 	}
 	// ADR-0142: come back after the supervision period, so Converge recreates an engine that died with no write.
 	return controller.Result{RequeueAfter: r.period}, nil

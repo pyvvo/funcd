@@ -63,8 +63,8 @@ func TestJobValidate(t *testing.T) {
 			s.KVStores = []KVStoreEntry{{Name: "s"}, {Name: "s"}}
 		}, `repeats the name "s"`},
 		"secret declaration check": {func(s *JobSpec) {
-			s.SecretDeclarations = []SecretDeclaration{{Name: "creds"}}
-		}, "spec.secrets[0].keys is empty"},
+			s.SecretDeclarations = []SecretDeclaration{{Name: "creds", Keys: []string{"A-B"}}}
+		}, "spec.secrets[0].keys[0]"},
 		// ADR-0348 Decision 1: approval.expiry is 1m to 168h, unset 24h; bypass alone is valid.
 		"bypass":           {func(s *JobSpec) { s.Approval.Bypass = true }, ""},
 		"expiry 1m":        {func(s *JobSpec) { s.Approval.Expiry = MinJobApprovalExpiry }, ""},

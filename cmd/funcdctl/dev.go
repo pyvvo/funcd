@@ -18,6 +18,7 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -56,11 +57,13 @@ import (
 	kvbadger "github.com/pyvvo/funcd/internal/kvstore/badger"
 	"github.com/pyvvo/funcd/internal/lake/devengine"
 	"github.com/pyvvo/funcd/internal/lake/embedengine"
+	"github.com/pyvvo/funcd/internal/platform/durable"
 	"github.com/pyvvo/funcd/internal/platform/observability"
 	"github.com/pyvvo/funcd/internal/platform/stopsignal"
 	fnruntime "github.com/pyvvo/funcd/internal/runtime"
 	"github.com/pyvvo/funcd/internal/runtime/process"
 	addonsvc "github.com/pyvvo/funcd/internal/services/addon"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	sqldevengine "github.com/pyvvo/funcd/internal/sql/devengine"
 	sqlembedengine "github.com/pyvvo/funcd/internal/sql/embedengine"
 	"github.com/pyvvo/funcd/internal/store"
@@ -393,15 +396,30 @@ func devClients(controlURL string) (dev, admin *sdk.Client, err error) {
 	return dev, admin, nil
 }
 
-// declaredSecrets creates each Secret a Function declares (ADR-0248) that no document defines, each key from the
+// declaredSecrets creates each Secret a Function declares (ADR-0248) that no document or root defines, each key from the
 // shell's environment, else the envFile, else dev.env (ADR-0254 Decision 5). A key none holds stops dev, naming the
 // three places.
 func (f *devFolder) declaredSecrets(op string, src devSecretSources) ([]v1.Object, error) {
 	defined := map[v1.ObjectName]bool{}
-	for _, d := range f.resources {
-		if d.obj.GroupVersionKind().Kind == v1.KindSecret {
-			defined[d.obj.GetName()] = true
+	stores := func(decls []v1.SecretDeclaration) { // a Store that a root defines is written by what defines it, and starts empty
+		for _, decl := range decls {
+			if decl.Defines() {
+				defined[decl.Name] = true
+			}
 		}
+	}
+	for _, d := range f.resources {
+		switch o := d.obj.(type) {
+		case *v1.Secret:
+			defined[o.Name] = true
+		case *v1.Job:
+			stores(o.Spec.SecretDeclarations)
+		case *v1.Workflow:
+			stores(o.Spec.SecretDeclarations)
+		}
+	}
+	for _, fn := range f.functions {
+		stores(fn.fn.Spec.SecretDeclarations)
 	}
 	var out []v1.Object
 	for _, fn := range f.functions {
@@ -1479,6 +1497,7 @@ type persistPlan struct {
 	sqlDir    string // durable SQL engines' data root (ADR-0237); "" ⇒ ephemeral temp
 	volumeDir string // durable Function volumes' root (ADR-0262); "" ⇒ ephemeral temp
 	bundleDir string // isolated functions' bundles, the same path on every run (#1053); "" ⇒ a temp dir per run
+	rootDir   string // the persist root itself, which holds devSecretsKeyFile
 }
 
 // watchSkips are the dirs the hot-reload watcher never walks, since the session writes them while it runs: the durable
@@ -1542,7 +1561,32 @@ func resolvePersistPlan(cfg devConfig) (persistPlan, error) {
 		sqlDir:    filepath.Join(absRoot, "sql"),
 		volumeDir: filepath.Join(absRoot, "volumes"),
 		bundleDir: filepath.Join(absRoot, "bundles"),
+		rootDir:   absRoot,
 	}, nil
+}
+
+// devSecretsKeyFile is the key that dev seals the values of Secrets of type Store with, in the persist root.
+const devSecretsKeyFile = "secrets.key"
+
+// devSecretsKey is the key of the persist root dir: 32 random bytes written there once, at mode 0600, so the values an
+// earlier dev kept still open (ADR-0379 Decision 13).
+func devSecretsKey(dir string) ([]byte, error) {
+	const op = "funcdctl dev"
+	path := filepath.Join(dir, devSecretsKeyFile)
+	key, err := os.ReadFile(path) //nolint:gosec // dev's own state dir
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		key = make([]byte, 32)
+		_, _ = rand.Read(key) // never fails: crypto/rand.Read always fills key
+		if err := (durable.Disk{}).WriteFile(dir, devSecretsKeyFile, key, 0o600); err != nil {
+			return nil, fault.Wrapf(err, fault.Internal, op, "write the key of the Stores' values at %q", path)
+		}
+	case err != nil:
+		return nil, fault.Wrapf(err, fault.Internal, op, "read the key of the Stores' values at %q", path)
+	case len(key) != 32:
+		return nil, fault.Invalidf(op, "%q holds %d bytes, not a key of 32: restore it, or delete the persist directory to start over", path, len(key))
+	}
+	return key, nil
 }
 
 // buildPersistDrivers opens the durable drivers plan calls for and returns the funcd options that inject them,
@@ -1587,6 +1631,11 @@ func buildPersistDrivers(op string, plan persistPlan) (opts []funcd.Option, kv k
 			closers = append(closers, c.Close)
 		}
 		opts = append(opts, funcd.WithKVStore(k))
+		key, e := devSecretsKey(plan.rootDir)
+		if e != nil {
+			return fail(e)
+		}
+		opts = append(opts, funcd.WithSecretStores(secretsvc.ModeSealed, key))
 	}
 
 	if plan.blobDir != "" {

@@ -29,9 +29,9 @@ import (
 
 // kindsRig is the backup rig of ADR-0311's guards, with SQL databases on fileEngines, Function volumes and add-on objects
 // on fakeaddon's engines: a member of every kind the providers serve, each holding data (KVStore orders-state, Bucket
-// lake-files with Lake lake on its prefix lake, SQLDatabase todo-db, Function cart's volume state and the
-// IdentityProvider login, whose engine wrote a snapshot of its data), and a catalog on orders-files that no member
-// names. fns are more Functions with an empty volume state, and dbs more empty databases.
+// lake-files with Lake lake on its prefix lake, SQLDatabase todo-db, Function cart's volume state, the IdentityProvider
+// login, whose engine wrote a snapshot of its data, and the Store connections), and a catalog on orders-files that no
+// member names. fns are more Functions with an empty volume state, and dbs more empty databases.
 type kindsRig struct {
 	*wbRig
 	engines *fileEngines
@@ -48,6 +48,7 @@ func kindsMembers() []v1.RestoreMember {
 		{Kind: v1.KindSQLDatabase, Name: "todo-db"},
 		{Kind: v1.KindFunction, Name: "cart", Volume: "state"},
 		{Kind: "IdentityProvider", Name: "login"},
+		{Kind: v1.KindSecret, Name: "connections"},
 	}
 }
 
@@ -73,6 +74,8 @@ func newKindsRig(t *testing.T, shared blob.Bucket, fns, dbs []v1.ObjectName, set
 			r.seed(&v1.SQLDatabase{TypeMeta: tmeta(v1.KindSQLDatabase), ObjectMeta: ordersMeta(string(name))})
 		}
 		r.seed(fakeAddon("fake", "IdentityProvider", 0), addonObject("login", "IdentityProvider"))
+		r.seed(&v1.Secret{TypeMeta: tmeta(v1.KindSecret), ObjectMeta: ordersMeta("connections"), Spec: v1.SecretSpec{Type: v1.SecretTypeStore}})
+		require.NoError(r.t, r.p.secrets.entries.Put(r.ctx, "orders", "connections", "lea/drive/s42", []byte("token-1")))
 		for _, name := range fns {
 			r.seed(&v1.Function{TypeMeta: tmeta(v1.KindFunction), ObjectMeta: ordersMeta(string(name)), Spec: v1.FunctionSpec{
 				Runtime: "nodejs22", Handler: "handle", Image: "file:///nonexistent.mjs",
@@ -101,13 +104,13 @@ func newKindsRig(t *testing.T, shared blob.Bucket, fns, dbs []v1.ObjectName, set
 	k.create(k.dev, k.schedule("kinds-nightly", "0 3 * * *", func(s *v1.BackupScheduleSpec) {
 		s.Scope = v1.BackupScope{KVStores: []v1.ObjectName{"orders-state"}, Buckets: []v1.ObjectName{"lake-files"},
 			Lakes: []v1.ObjectName{"lake"}, Databases: []v1.ObjectName{"todo-db"}, Volumes: []string{"cart/state"},
-			Addons: []v1.ObjectName{"login"}}
+			Addons: []v1.ObjectName{"login"}, Secrets: []v1.ObjectName{"connections"}}
 	}))
 	return k
 }
 
 // stores is what orders' stores hold, by place: each object under s3/orders/ and lake-catalogs/orders/ with its type
-// and metadata, each KV key under orders/, each database's file ("" for one its engine counts empty, as Empty leaves
+// and metadata, each KV key under orders/, each entry of a Store, each database's file ("" for one its engine counts empty, as Empty leaves
 // it), each file of a volume and login's items.
 func (k *kindsRig) stores() map[string]string {
 	k.t.Helper()
@@ -123,12 +126,14 @@ func (k *kindsRig) stores() map[string]string {
 			out[it.Key] = fmt.Sprintf("%q %s %v", data, attrs.ContentType, attrs.Metadata)
 		}
 	}
-	keys, err := k.p.cfg.kvStore.List(k.ctx, "orders/")
-	require.NoError(k.t, err)
-	for _, key := range keys {
-		v, _, err := k.p.cfg.kvStore.Get(k.ctx, key)
+	for _, prefix := range []string{"orders/", ".secret/orders/"} {
+		keys, err := k.p.cfg.kvStore.List(k.ctx, prefix)
 		require.NoError(k.t, err)
-		out["kv:"+key] = string(v)
+		for _, key := range keys {
+			v, _, err := k.p.cfg.kvStore.Get(k.ctx, key)
+			require.NoError(k.t, err)
+			out["kv:"+key] = string(v)
+		}
 	}
 	k.engines.mu.Lock()
 	engines := maps.Clone(k.engines.engines)
@@ -195,7 +200,7 @@ func TestKinds_RoundTripLeavesTheStoresAsTheyWere(t *testing.T) {
 	for _, m := range ms {
 		restore("alone-"+strings.ToLower(string(m.Kind)), m)
 	}
-	restore("all", ms[0], ms[2], ms[1], ms[3], ms[4], ms[5])
+	restore("all", ms[0], ms[2], ms[1], ms[3], ms[4], ms[5], ms[6])
 }
 
 // scenario: every-kind-round-trips-the-whole-store, its failures — a Restore of every kind into as targets is refused
@@ -322,6 +327,8 @@ func TestRestore_RefusesAMemberWithAnotherFileCount(t *testing.T) {
 		{inPlace(v1.KindFunction, "cart", "state"), 2, "cart/state"},
 		{inPlace("IdentityProvider", "login", ""), 0, "login"},
 		{inPlace("IdentityProvider", "login", ""), 2, "login"},
+		{inPlace(v1.KindSecret, "connections", ""), 0, "connections"},
+		{inPlace(v1.KindSecret, "connections", ""), 2, "connections"},
 	} {
 		t.Run(fmt.Sprintf("%s %d files, in place %v", c.member.Kind, c.count, c.member.InPlace), func(t *testing.T) {
 			t.Parallel()

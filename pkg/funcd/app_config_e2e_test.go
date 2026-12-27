@@ -234,9 +234,9 @@ func TestScenarioAppSecretUndeclaredRefused(t *testing.T) {
 			},
 			want: []string{"spec.workflows[0].steps[0].function.bindings.secret[0]", "Workflow/todo-plan", `Secret "todo-billing"`},
 		},
-		"a secrets entry without keys": {
-			edit: func(a *v1.App) { a.Spec.Secrets[0].Keys = nil },
-			want: []string{"spec.secrets[0].keys"},
+		"an owner without the type Store": {
+			edit: func(a *v1.App) { a.Spec.Secrets[0].Owner = v1.FunctionOwner("todo-api") },
+			want: []string{"spec.secrets[0] sets owner, deletion or quota without type Store"},
 		},
 		"the key STRIPE-KEY": {
 			edit: func(a *v1.App) { a.Spec.Secrets[0].Keys = []string{"STRIPE-KEY"} },

@@ -117,9 +117,10 @@ In order to make this platform self-contained, we will need to implement the fol
       environment variables, read through `context.config` and `context.lake` (ADR-0245, which adds the
       `FUNCD_CONFIG_KEYS` key list); its bound **secrets** never enter the environment: `context.secret` reads each
       one from funcd (ADR-0249), and Cedar decides each read as the Function, `secret::read` per bound Secret, in its
-      readiness check too (ADR-0321); it writes a key of a bound Secret through `context.secret.put` and `del`
-      (Python `delete`, ADR-0328) when it is the Secret's owner or a writer-role grant names it, `secret::write`
-      (ADR-0327). **Writes require
+      readiness check too (ADR-0321). A Secret of type `Store` (ADR-0379) holds what workloads write: each entry is one
+      KV record, sealed with the platform's Secrets key, that a Function or a Job writes through `context.secret.put`
+      and `del` (Python `delete`, ADR-0328) when it is the Store's owner or a writer-role grant names it,
+      `secret::write` (ADR-0327); only a person changes the other Secrets, which hold configuration. **Writes require
       `caller == table.owner`**; **reads** are
       coarse within the namespace (the V1.1 trust boundary) — **fine-grained per-function authz is delegated to
       the PDP/Cedar IAM ADR**, where authorization belongs (KV does not hand-roll RBAC; Cedar policies persist as
@@ -138,7 +139,7 @@ In order to make this platform self-contained, we will need to implement the fol
     - **Workflow engine**: A workflow engine that allows functions to be composed into complex workflows, with support for conditional branching, parallel execution, and error handling. we could take inspiration from existing workflow engines like temporal, but try to keep it simple and lightweight. **Realized by [FEAT-0005](docs/feat/0005-feat-workflow-engine.md) — the `Workflow`/`WorkflowRun` resources + a state-machine orchestrator ([ADR-0094](docs/adr/0094-workflow-engine-core.md)) over a typed expression engine ([ADR-0095](docs/adr/0095-reference-engine-typed-paths-predicates.md)).** The V1 core dispatches steps **synchronously** over the existing wake-then-invoke path (the HTTP response is the completion signal) with durable state in an engine-owned Badger instance — so it carries **no bus dependency**; NATS enters later with the event Sensor (F69), not the engine core. Typed edges (contracts checked at reconcile), scale-to-zero runs, and lineage are its differentiators.
     - **Vector database**: store and query high-dimensional vectors (similarity search, RAG). Drivers: **in-process** (a Go embeddable index) and **external** (pinecone, weaviate, milvus, qdrant). **Planned in [FEAT-0013](docs/feat/0013-feat-vector.md)**: vector stores (`VectorStore`), each served by its own engine behind a fixed `context.vector`; the engines are funcd's own, LanceDB first, with an in-memory one for tests and dev ([design report](docs/reports/vector-store-design.md)).
     - **Config**: non-sensitive configuration for functions/services, updatable without redeploy. Drivers: **in-memory**, **file**, **S3-backed** (storage layer).
-    - **Secrets management**: securely store and deliver sensitive values (API keys, credentials), encrypted at rest, delivered to workers via env/tmpfs. Drivers: **in-memory** (dev), **S3-backed + envelope encryption** (storage layer), **external** ([OpenBAO](https://openbao.org/)).
+    - **Secrets management**: securely store and deliver sensitive values (API keys, credentials), encrypted at rest, read by workers from funcd at each call. People write the Secrets that configure; a Secret of type `Store` keeps what workloads write, on the KV engine, with the stores' delete guard, quarantine, quota, Backup and Restore (ADR-0379). Drivers: **in-memory** (dev), **S3-backed + envelope encryption** (storage layer), **external** ([OpenBAO](https://openbao.org/)).
     - **Eventing system**: An eventing system that allows functions to be triggered by various events, such as HTTP requests, timers, events, or external events from other systems. We will use existing technologies like nats and inspiration from aws eventbridge.
         - Argo events example :
         ```mermaid
@@ -429,8 +430,9 @@ and the post-hooks run, once it is current and no part is pending or lagging, an
 deadline; a timed-out upgrade is `Failed` and the previous revision stays current, with no
 automatic rollback, while the parts keep the new spec; `funcdctl app history` lists the revisions and `funcdctl app rollback` re-applies one as a new
 revision. An App can be paused for manual work and records each self-heal ([ADR-0212](docs/adr/0212-app-self-heal-and-pause.md));
-it defines its ConfigMaps under content-hashed names and declares, never holds, the Secrets it needs
-([ADR-0213](docs/adr/0213-app-config-and-secret-declarations.md)); `preApply` and `postApply` hooks call Functions of
+it defines its ConfigMaps under content-hashed names, declares, never holds, the config Secrets it needs
+([ADR-0213](docs/adr/0213-app-config-and-secret-declarations.md)) and defines the Stores its parts write
+([ADR-0379](docs/adr/0379-a-secret-of-type-store-holds-what-workloads-write.md)); `preApply` and `postApply` hooks call Functions of
 the App around each rollout ([ADR-0214](docs/adr/0214-app-hooks.md)); opt-in tests that run on demand are decided
 but deferred ([ADR-0216](docs/adr/0216-app-tests.md)); an App waits for the shared Apps it `requires` at a matching version
 ([ADR-0219](docs/adr/0219-app-requirements.md)). A client-side template renders an App from values and pinned images
@@ -918,7 +920,7 @@ Challenged list — kept, renamed, or removed with reasons:
 | `Service` | namespaced | **was missing from the draft** although central to the blueprint — declares an instance/binding of an augmenting service (kv, blob, vector, …) |
 | `EventSource` | namespaced | declarative event source/binding (the blueprint's "Event" renamed: an event is a runtime occurrence, not a declarative resource) |
 | `Config` | namespaced | non-sensitive configuration |
-| `Secret` | namespaced | sensitive configuration, encrypted at rest |
+| `Secret` | namespaced | sensitive values, encrypted at rest: configuration that people write, or with type `Store` what workloads write |
 | `Grant` | namespaced | explicit permission edge: fn→fn invoke, fn→service access, cross-namespace event flow (within-namespace service bindings are auto-granted from `Function.spec.services`) — see [Internal IAM](#internal-iam) |
 | `EgressPolicy` | namespaced | outbound allowlist (domains / CIDRs / ports) for the egress of Functions, Jobs and the add-on objects it names (ADR-0352); enforced by the network manager + egress proxy — see [Security model](#security-model) |
 | `Invocation` | namespaced, read-only | execution record (status, duration, error) with a retention policy — written by the platform, never by users |
@@ -955,8 +957,8 @@ The control-plane REST API is the single front door for *all* clients — `funcd
 unit. It is an add-on with no engine, which ships its OpenTofu runtime: an add-on can ship runtimes for Functions, Jobs
 and its own kind. Each change runs as a `JobRun` of a generic run-to-completion `Job`, which is built as a Function is:
 its runtime is a shim with its tool, funcd's own or an add-on's. A run waits for a person's approval of its preview
-unless its Job says `bypass`. A stack's outputs, plain and sensitive, reach Functions and add-on engines through a
-Secret that its Job owns, which its runs write ([ADR-0356](docs/adr/0356-a-stacks-outputs-reach-its-readers-through-the-secret-its-job-owns.md)).
+unless its Job says `bypass`. A stack's outputs, plain and sensitive, reach Functions and add-on engines through the
+Store that its Job owns, which its runs write ([ADR-0356](docs/adr/0356-a-stacks-outputs-reach-its-readers-through-the-secret-its-job-owns.md)).
 The add-on's `funcdctl infra` plugin pushes a module as an image index of one bundle per architecture, its providers
 pinned by its lock file and its contract made from its variables and outputs
 ([ADR-0355](docs/adr/0355-an-opentofu-module-is-pushed-with-its-providers-and-a-contract-from-its-variables.md)). The [design report](docs/reports/infrastack-design.md) holds the study.

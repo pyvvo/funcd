@@ -756,9 +756,9 @@ The data a start moved aside instead of deleting it, as no object named it (retu
 ## `funcdctl quarantine return`
 
 ```text
-funcdctl quarantine return <kvstore|bucket|volume> <namespace>/<name>[/<volume>] [flags]
+funcdctl quarantine return <kvstore|bucket|secret|volume> <namespace>/<name>[/<volume>] [flags]
 
-Return an object's quarantined data into it. Apply the object again first: the return refuses an object that is missing or whose data is not empty, and nothing returns on its own. A volume is <namespace>/<function>/<volume>. Without --since, the newest entry returns; a return cut short resumes when run again.
+Return an object's quarantined data into it. Apply the object again first: the return refuses an object that is missing or whose data is not empty, and nothing returns on its own. A secret is one of type Store. A volume is <namespace>/<function>/<volume>. Without --since, the newest entry returns; a return cut short resumes when run again.
 ```
 
 | Flag | Type | Default | Description |

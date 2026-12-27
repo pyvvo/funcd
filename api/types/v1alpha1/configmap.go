@@ -47,9 +47,12 @@ func validateEnvKeys[V string | []byte](op string, data map[string]V) error {
 	return nil
 }
 
+// IsEnvName reports whether key is an env-var name, the rule of a ConfigMap's and a config Secret's keys.
+func IsEnvName(key string) bool { return envName.MatchString(key) }
+
 // validateEnvKey rejects key, at field, unless it is an env-var name.
 func validateEnvKey(op, field, key string) error {
-	if !envName.MatchString(key) {
+	if !IsEnvName(key) {
 		return fault.Invalidf(op, "%s %q is not an env-var name (must match %s)", field, key, envName)
 	}
 	return nil

@@ -49,9 +49,9 @@ require (
 	github.com/opencontainers/runtime-spec v1.3.0
 	github.com/parquet-go/parquet-go v0.33.1
 	github.com/pyvvo/funcd-addons v0.10.0
-	github.com/pyvvo/funcd-functions v0.31.1
-	github.com/pyvvo/funcd-python v0.31.0
-	github.com/pyvvo/funcd-typescript v0.37.0
+	github.com/pyvvo/funcd-functions v0.32.0
+	github.com/pyvvo/funcd-python v0.32.0
+	github.com/pyvvo/funcd-typescript v0.38.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/shirou/gopsutil/v4 v4.26.11
 	github.com/spf13/cobra v1.10.2

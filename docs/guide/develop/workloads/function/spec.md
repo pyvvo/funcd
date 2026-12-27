@@ -134,7 +134,7 @@ This page lists the spec and status fields of Function, Revision and Invocation,
 | Field | Type and limits | Description |
 | --- | --- | --- |
 | `maxBytes` | integer, at least 0 | The same cap as a number of bytes. Set maxSize or maxBytes, not both. |
-| `maxSize` | string, a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB) | The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap. |
+| `maxSize` | string, a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB) | The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap. |
 
 ### `Function.spec.buckets[].quota`
 
@@ -142,7 +142,7 @@ This page lists the spec and status fields of Function, Revision and Invocation,
 | --- | --- | --- |
 | `maxBytes` | integer, at least 0 | The same cap as a number of bytes. Set maxSize or maxBytes, not both. |
 | `maxObjectBytes` | integer, at least 0 | The largest object a write may store, in bytes. A larger write gets 413, or EntityTooLarge over S3, and while it is set funcd refuses to sign a presigned PUT URL for the Bucket, with 403. 0 sets no cap of the Bucket's own, so only funcd's upload limits apply, such as s3gateway.maxUploadBytes. |
-| `maxSize` | string, a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB) | The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap. |
+| `maxSize` | string, a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB) | The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap. |
 
 ### `Function.spec.configMaps[]`
 
@@ -186,7 +186,7 @@ This page lists the spec and status fields of Function, Revision and Invocation,
 | --- | --- | --- |
 | `maxBytes` | integer, at least 0 | The same cap as a number of bytes. Set maxSize or maxBytes, not both. |
 | `maxKeyBytes` | integer, 0 to 64000 | The longest key, in bytes. 0 means 1024 (1 KiB). |
-| `maxSize` | string, a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB) | The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap. |
+| `maxSize` | string, a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB) | The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap. |
 | `maxValueBytes` | integer, 0 to 1048576 | The largest value a write may store, in bytes. 0 means 1048576 (1 MiB). |
 
 ### `Function.spec.kv[].tables[]`
@@ -247,9 +247,13 @@ This page lists the spec and status fields of Function, Revision and Invocation,
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`Function.spec.buckets[].prefixes[].owner`](#functionspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps. |
+| `quota` | object, [`Function.spec.kv[].quota`](#functionspeckvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `Function.spec.pooling`
 
@@ -276,9 +280,13 @@ This page lists the spec and status fields of Function, Revision and Invocation,
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`Function.spec.buckets[].prefixes[].owner`](#functionspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps. |
+| `quota` | object, [`Function.spec.kv[].quota`](#functionspeckvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `Function.spec.sql[]`
 

@@ -9,7 +9,8 @@ funcd serves the stores a Function binds: a KVStore, a Bucket, a SQLDatabase and
 A Function reaches KV, its Buckets and its SQL databases through its local API. When the operator turns on funcd's S3
 gateway, S3 clients, including a Function, reach a Bucket through it, and a Lake's engine reads and writes its files
 through it. A Lake answers queries through its Lake gateway. The worker mounts its volumes. funcd also keeps the Secrets
-that a Function, a Workflow step or a Lake reads, in the metastore. Events are the last service: an EventSource emits
+that a Function, a Workflow step or a Lake reads: those that people write in the metastore, and those that workloads
+write in the KV engine. Events are the last service: an EventSource emits
 them on a timer, on a new object in a Bucket or on a row change in a SQL table, and a Sensor calls a Function or starts
 a WorkflowRun for each one.
 

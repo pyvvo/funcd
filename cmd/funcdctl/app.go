@@ -1044,7 +1044,8 @@ func (a *cli) deleteApp(ctx context.Context, c *sdk.Client, ns v1.NamespaceName,
 	return nil
 }
 
-// ownStores are the App's kv, buckets and sql entries that it declares by name; a ref store is not the App's.
+// ownStores are the stores the App defines by name in its kv, buckets, sql and secrets entries; a ref store is not the
+// App's, nor is a Secret it only declares.
 func ownStores(app *v1.App) []v1.ObjectRef {
 	var stores []v1.ObjectRef
 	for _, e := range app.Spec.KV {
@@ -1060,6 +1061,11 @@ func ownStores(app *v1.App) []v1.ObjectRef {
 	for _, e := range app.Spec.SQL {
 		if e.Ref == "" {
 			stores = append(stores, v1.ObjectRef{Kind: v1.KindSQLDatabase, Namespace: app.Namespace, Name: e.Name})
+		}
+	}
+	for _, d := range app.Spec.Secrets {
+		if d.Defines() {
+			stores = append(stores, v1.ObjectRef{Kind: v1.KindSecret, Namespace: app.Namespace, Name: d.Name})
 		}
 	}
 	return stores
@@ -1120,8 +1126,8 @@ func (a *cli) waitTreeGone(ctx context.Context, c *sdk.Client, ns v1.NamespaceNa
 	return all, nil
 }
 
-// treeKinds are the child kinds gc.Pairs reaches from App, Secret excluded, in the order the pairs list them.
-// AddonObject is left out too: the SDK reaches an add-on object only at its kind's plural (addonKinds).
+// treeKinds are the child kinds gc.Pairs reaches from App, Secret excluded (newAppTree), in the order the pairs list
+// them. AddonObject is left out too: the SDK reaches an add-on object only at its kind's plural (addonKinds).
 func treeKinds() []v1.Kind {
 	var kinds []v1.Kind
 	seen := map[v1.Kind]bool{v1.KindApp: true}
@@ -1154,8 +1160,15 @@ type appTree struct {
 	noted  []treeKey
 }
 
+// newAppTree is app's tree before its first walk, which lists the Secrets only for an App with a Store among its parts
+// (ADR-0379 Decision 8): deleting any other App takes no right on them.
 func newAppTree(app *v1.App) *appTree {
-	return &appTree{kinds: treeKinds(), addons: addonKinds(app), owners: map[v1.UID]v1.Kind{app.UID: v1.KindApp}}
+	t := &appTree{kinds: treeKinds(), addons: addonKinds(app), owners: map[v1.UID]v1.Kind{app.UID: v1.KindApp}}
+	if slices.ContainsFunc(app.Spec.Secrets, v1.SecretDeclaration.Defines) ||
+		slices.ContainsFunc(app.Status.Children, func(c v1.AppChild) bool { return c.Kind == v1.KindSecret }) {
+		t.kinds = append(t.kinds, v1.KindSecret)
+	}
+	return t
 }
 
 // addonKinds are the add-on kinds of an App's parts: those its addons entries name and those its status.children
@@ -1192,6 +1205,7 @@ func (t *appTree) walk(ctx context.Context, c *sdk.Client, ns v1.NamespaceName) 
 		if err != nil {
 			return nil, err
 		}
+		list = slices.DeleteFunc(list, func(o v1.Object) bool { s, ok := o.(*v1.Secret); return ok && !s.IsStore() })
 		for _, o := range list {
 			m := o.GetObjectMeta()
 			present[v1.ObjectRef{Kind: k, Name: m.Name}] = o

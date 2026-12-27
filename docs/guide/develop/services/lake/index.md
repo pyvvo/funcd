@@ -143,7 +143,7 @@ cause among it.
 | Lake `Pending` | `PrefixNotOwned` | The prefix of `spec.location` has no owner, or another owner than the Lake. |
 | Lake `Pending` | `StoreNotOwned` | A Bucket or a ConfigMap that the Lake declares by `name` exists, and is not the Lake's. |
 | Lake `Pending` | `SecretNotFound` or `SecretKeyMissing` | A Secret that the Lake declares is missing, or lacks a declared key. |
-| Lake `Pending` | `BindingResolveFailed` | A ConfigMap that the Lake binds is missing, or a Policy forbids the Lake to read a Secret that it binds. For a Lake that a Function declares, a missing Secret gives this reason too. |
+| Lake `Pending` | `BindingResolveFailed` | A ConfigMap that the Lake binds is missing, or a Policy forbids the Lake to read a Secret that it binds, or, before its engine starts, a Store that it binds is not `Ready`. For a Lake that a Function declares, a missing Secret gives this reason too. |
 | Lake `Pending` | `ScratchSpaceLacking` | The engine's scratch area does not fit, as [Limits and quotas](#limits-and-quotas) says. |
 | Lake `Pending` | `GatewayEndpointNotAnAddress` | The S3 gateway's endpoint in funcd's configuration is a host name, not an IP address and a port. |
 | Lake `Pending` | `EngineConvergeFailed` | funcd could not create the engine. |
@@ -157,7 +157,7 @@ cause among it.
 ## Changes and deletion
 
 - On a platform, funcd replaces the engine when `spec.location`, `spec.resources` or a value from a bound ConfigMap or
-  Secret changes, seen within `runtime.supervisionPeriod`, and for a new S3 key pair, between 80% and 90% of
+  Secret, a Store's included, changes, seen within `runtime.supervisionPeriod`, and for a new S3 key pair, between 80% and 90% of
   `s3gateway.keyRotationPeriod`. Other changes keep the engine.
 - During a replacement, running queries get up to 5 seconds, the rest are cancelled, and the catalog is saved; the
   Lake is `Pending` and its gateway refuses requests. Once it is `Ready`, send a refused query or a cancelled read

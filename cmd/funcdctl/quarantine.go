@@ -25,11 +25,11 @@ func (a *cli) quarantineCmd() *cobra.Command {
 func (a *cli) quarantineReturnCmd() *cobra.Command {
 	var since string
 	cmd := &cobra.Command{
-		Use:   "return <kvstore|bucket|volume> <namespace>/<name>[/<volume>]",
+		Use:   "return <kvstore|bucket|secret|volume> <namespace>/<name>[/<volume>]",
 		Short: "Return an object's quarantined data into it, once the object exists again and holds no data",
 		Long: "Return an object's quarantined data into it. Apply the object again first: the return refuses " +
-			"an object that is missing or whose data is not empty, and nothing returns on its own. A volume is " +
-			"<namespace>/<function>/<volume>. Without --since, the newest entry returns; a return cut short resumes " +
+			"an object that is missing or whose data is not empty, and nothing returns on its own. A secret is one of " +
+			"type Store. A volume is <namespace>/<function>/<volume>. Without --since, the newest entry returns; a return cut short resumes " +
 			"when run again.",
 		Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -57,21 +57,18 @@ func quarantineReturn(kind, ref, since string) (hold.QuarantineReturn, error) {
 	parts := strings.Split(ref, "/")
 	var r hold.QuarantineReturn
 	switch kind {
-	case "kvstore", "bucket":
+	case "kvstore", "bucket", "secret":
 		if len(parts) != 2 {
 			return r, fault.Invalidf(op, "%q: want <namespace>/<name>", ref)
 		}
-		r.Kind = v1.KindKVStore
-		if kind == "bucket" {
-			r.Kind = v1.KindBucket
-		}
+		r.Kind = map[string]v1.Kind{"kvstore": v1.KindKVStore, "bucket": v1.KindBucket, "secret": v1.KindSecret}[kind]
 	case "volume":
 		if len(parts) != 3 {
 			return r, fault.Invalidf(op, "%q: want <namespace>/<function>/<volume>", ref)
 		}
 		r.Kind, r.Volume = v1.KindFunction, v1.ObjectName(parts[2])
 	default:
-		return r, fault.Invalidf(op, "kind %q: want kvstore, bucket or volume", kind)
+		return r, fault.Invalidf(op, "kind %q: want kvstore, bucket, secret or volume", kind)
 	}
 	r.Namespace, r.Name = v1.NamespaceName(parts[0]), v1.ObjectName(parts[1])
 	if since != "" {

@@ -19,14 +19,16 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	kvmemory "github.com/pyvvo/funcd/internal/kvstore/memory"
 	"github.com/pyvvo/funcd/internal/provider"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/store/memory"
 	"github.com/pyvvo/funcd/pkg/funcd"
 	"github.com/pyvvo/funcd/pkg/sdk"
 )
 
-// The scenarios of ADR-0357 on the process driver and the real Node shim. App edge declares the Secret outputs with
+// The scenarios of ADR-0357 on the process driver and the real Node shim. App edge declares the Store outputs with
 // the key FRP_TOKEN, which its Job stack owns and binds, and the stack bunny, an object of the engineless kind
 // InfraStack. The Function infrastack-reconciler, applied beside the App, reconciles the kind and answers as a stack
 // does: a generation of a stack is Ready once an approval file names it, and a deleting stack goes once its destroy is
@@ -84,6 +86,7 @@ const tunnelDigest = "@sha256:0d1d2b3c4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f607182
 type stackEnv struct {
 	*gcEnv
 	st      store.Store
+	entries secretsvc.Entries // the Stores' data, written in a workload's place
 	admin   *sdk.Client
 	engines *tunnelEngines
 	dir     string
@@ -94,9 +97,12 @@ type stackEnv struct {
 func startStacks(t *testing.T, pacing funcd.Pacing) *stackEnv {
 	t.Helper()
 	st := store.New(memory.New())
-	engines := newTunnelEngines(t)
-	e := &stackEnv{gcEnv: startGC(t, funcd.WithStore(st), funcd.WithDevAdminToken(), funcd.WithPacing(pacing),
-		funcd.WithAddonRuntime(engines), funcd.WithAddonRegistries("docker.io")), st: st, engines: engines, dir: shortDataDir(t)}
+	engines, kv := newTunnelEngines(t), kvmemory.New()
+	sealer, err := secretsvc.NewSealer(secretsvc.ModeMemory, nil)
+	require.NoError(t, err)
+	e := &stackEnv{gcEnv: startGC(t, funcd.WithStore(st), funcd.WithKVStore(kv), funcd.WithDevAdminToken(), funcd.WithPacing(pacing),
+		funcd.WithAddonRuntime(engines), funcd.WithAddonRegistries("docker.io")), st: st, entries: secretsvc.NewEntries(kv, sealer),
+		engines: engines, dir: shortDataDir(t)}
 	admin, err := sdk.New(e.api, sdk.WithToken(funcd.DevAdminToken))
 	require.NoError(t, err)
 	e.admin = admin
@@ -170,7 +176,7 @@ func (r *tunnelEngines) envOf(ns v1.NamespaceName, name v1.ObjectName) map[strin
 	return r.env[provider.ProviderRef{Namespace: ns, Name: name}]
 }
 
-// writeOutputs applies the Secret outputs, owned by the Job stack, with data: the stack's Job writes its outputs there
+// writeOutputs applies the Store outputs, owned by the Job stack, and writes data: the stack's Job writes its outputs there
 // (ADR-0356), which the test does in its place.
 func (e *stackEnv) writeOutputs(t *testing.T, data map[string][]byte) {
 	t.Helper()
@@ -182,8 +188,11 @@ func (e *stackEnv) writeSecret(t *testing.T, name v1.ObjectName, owner v1.Worklo
 	obj, _ := v1.NewObject(v1.KindSecret)
 	s := obj.(*v1.Secret)
 	s.Name, s.Namespace, s.ResourceGroup = name, "default", "rg1"
-	s.Spec.Owner, s.Spec.Data = owner, data
+	s.Spec.Type, s.Spec.Owner = v1.SecretTypeStore, owner
 	e.apply(t, s)
+	for k, v := range data {
+		require.NoError(t, e.entries.Put(e.ctx, "default", name, k, v))
+	}
 }
 
 // frpToken is the outputs Secret's data once the approved run wrote it.
@@ -364,6 +373,34 @@ func TestScenarioAppPartWaitsForOutputs(t *testing.T) {
 	require.Equal(t, "token-1", e.engines.envOf("default", "tunnel")["FRP_TOKEN"], "the engine reads the output")
 	require.Nil(t, a.Status.LastSelfHeal, "the write that ends the wait is no self-heal")
 	require.Equal(t, v1.PhaseReady, a.Status.Phase)
+}
+
+// scenario: app-waits-for-an-entry — App hub defines the Store hub-outputs of its Job stack with the key FRP_TOKEN: its
+// first pass writes the Store, Ready, and not the Tunnel that names it; the key a run puts there ends the wait within a
+// supervision period, though it changes no object, and a later value replaces the engine (ADR-0379 Decisions 8 and 11).
+func TestScenarioAppWaitsForAnEntry(t *testing.T) {
+	t.Parallel()
+	e := startStacks(t, stackPacing())
+	e.apply(t, e.edgeApp("de", func(a *v1.App) {
+		a.Spec.Secrets = []v1.SecretDeclaration{{Name: "hub-outputs", Type: v1.SecretTypeStore, Owner: v1.JobOwner("stack"), Keys: []string{"FRP_TOKEN"}}}
+		a.Spec.Jobs[0].Bindings.Secret = []v1.ObjectName{"hub-outputs"}
+		a.Spec.Addons = []v1.AppAddon{{Name: "tunnel", AddonObjectSpec: v1.AddonObjectSpec{Kind: "Tunnel",
+			Bindings: v1.AddonObjectBindings{Secret: []v1.ObjectName{"hub-outputs"}}}}}
+	}))
+	e.waitEdge(t, "the Store is Ready and tunnel waits", func(a *v1.App) bool {
+		return lineOf(a, v1.KindSecret, "hub-outputs") == edgeLine(v1.KindSecret, "hub-outputs", v1.AppChildReady, "") &&
+			lineOf(a, "Tunnel", "tunnel") == edgeLine("Tunnel", "tunnel", v1.AppChildLagging, "SecretKeyMissing: Secret/hub-outputs FRP_TOKEN")
+	})
+	stays(t, func() bool { return !e.exists(t, "Tunnel", "tunnel") }, stackQuiet, stackTick, "tunnel is not written while FRP_TOKEN is missing")
+
+	require.NoError(t, e.entries.Put(e.ctx, "default", "hub-outputs", "FRP_TOKEN", []byte("token-1")))
+	e.waitEdge(t, "tunnel is Ready", func(a *v1.App) bool {
+		return isReady(a) && lineOf(a, "Tunnel", "tunnel") == edgeLine("Tunnel", "tunnel", v1.AppChildReady, "")
+	})
+	require.Equal(t, "token-1", e.engines.envOf("default", "tunnel")["FRP_TOKEN"])
+	require.NoError(t, e.entries.Put(e.ctx, "default", "hub-outputs", "FRP_TOKEN", []byte("token-2")))
+	require.Eventually(t, func() bool { return e.engines.envOf("default", "tunnel")["FRP_TOKEN"] == "token-2" }, stackWithin, stackTick,
+		"the engine is replaced for the new value")
 }
 
 // scenario: app-late-reader-gets-full-timeout — while the booting Function slow holds edge-1, the approved run writes

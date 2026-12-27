@@ -3,6 +3,9 @@
 - **Status**: Implemented (2026-11-24), review passed in its second round with one Minor
   ([report](../reviews/adr-0357-implementation-claude-opus-5-5-2.md)); Reviewing (2026-11-24, implemented); Accepted
   (2026-11-24), on the decider's bar of 2026-11-24, after five independent judge rounds, the fifth with no finding
+- **Superseded in part by**: [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) (2026-12-27) —
+  Decision 2 (an App finds a Store's new key at its next pass, not by a watch, and its parts wait for a Store that does
+  not exist yet)
 - **Date**: 2026-11-24
 - **Deciders**: green-0-rabbit
 - **Tags**: apps, addons, infrastack, rollout, hooks

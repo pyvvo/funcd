@@ -2,6 +2,9 @@
 
 - **Status**: Implemented (2026-10-11; the implementation review passed on its second round, docs/reviews/adr-0209-implementation-claude-opus-5-5-2.md; accepted 2026-10-10 by an `adr-batch` run after a clean `adr-judge` gate; the defaults below were not confirmed one by one)
 - **Superseded in part by**: [ADR-0320](0320-kv-conditional-writes-and-expiring-keys.md) (2026-11-10) — Decision 7: each live key goes with its value and its expiry
+- **Superseded in part by**: [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) (2026-12-27) —
+  Decision 1's last sentence (the KV holds Secret values now, so an unsealed KV backup is refused while one may be
+  plain)
 - **Date**: 2026-10-08
 - **Deciders**: green-0-rabbit
 - **Tags**: kvstore, backup, disaster-recovery, badger, encryption, retention

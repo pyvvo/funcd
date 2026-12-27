@@ -256,6 +256,8 @@ type Config struct {
 	} `json:"auth,omitempty"`
 	Secrets struct {
 		EncryptionKeyFile string `json:"encryptionKeyFile,omitempty" env:"FUNCD_SECRETS_ENCRYPTION_KEY_FILE" doc:"The file of the key that encrypts Secret values at rest: exactly 32 raw bytes, an AES-256 key. Empty, the metastore holds Secret values unencrypted, and with storage.mode file funcd warns at start. funcd refuses to start when the key does not match how the stored Secrets were written. Keep the file at mode 0600 or 0400, owned by funcd's user or root: funcd warns at start when group or others can open it, or when another user owns it."`
+		// AllowUnencryptedStores is ADR-0379 Decision 5's opt-in.
+		AllowUnencryptedStores bool `json:"allowUnencryptedStores,omitempty" env:"FUNCD_SECRETS_ALLOW_UNENCRYPTED_STORES" doc:"When true and secrets.encryptionKeyFile is empty, the Secrets of type Store keep their values in plaintext in the KV data: funcd warns at start, and each of them shows the condition Encrypted as False. When false, a Store takes no value on such a server and stays Pending with reason EncryptionKeyMissing. With a key it changes nothing: every value is encrypted. While values may be in plaintext, funcd refuses to start with an unencrypted KV backup."`
 	} `json:"secrets,omitempty"`
 	Runtime struct {
 		Mode string `json:"mode,omitempty" env:"FUNCD_RUNTIME" validate:"oneof=process containerd" doc:"Where workers run: process, as child processes of funcd under its own OS user with no isolation, for development and tests; or containerd, in containers, on Linux only. Function volumes need containerd. The systemd unit that funcd install writes sets containerd through the variable, which wins over the file."`
@@ -499,7 +501,7 @@ type Config struct {
 	// Health paces the storage probes behind the KVStore and Bucket status and the dependency check (ADR-0215):
 	// positive durations, the timeout less than the interval.
 	Health struct {
-		StorageProbeInterval string `json:"storageProbeInterval,omitempty" env:"FUNCD_HEALTH_STORAGE_PROBE_INTERVAL" doc:"How often funcd reads one key of the KV engine and one of the blob store to check that each answers; with an S3 blob.target, each blob read is one request. While a read fails or runs late, every KVStore, or every Bucket, is Degraded with the reason StorageUnreachable. It is a positive duration, more than health.storageProbeTimeout."`
+		StorageProbeInterval string `json:"storageProbeInterval,omitempty" env:"FUNCD_HEALTH_STORAGE_PROBE_INTERVAL" doc:"How often funcd reads one key of the KV engine and one of the blob store to check that each answers; with an S3 blob.target, each blob read is one request. While a read fails or runs late, every KVStore and every Secret of type Store, or every Bucket, is Degraded with the reason StorageUnreachable. It is a positive duration, more than health.storageProbeTimeout."`
 		StorageProbeTimeout  string `json:"storageProbeTimeout,omitempty" env:"FUNCD_HEALTH_STORAGE_PROBE_TIMEOUT" doc:"How long one storage read may take before it counts as failed; one late read is enough to make the stores Degraded. It is a positive duration, less than health.storageProbeInterval."`
 	} `json:"health,omitempty"`
 }

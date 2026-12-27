@@ -45,7 +45,7 @@ func TestPhases_ListTheProvidersWithTheirHooks(t *testing.T) {
 		"lake: before stop, backups",
 		"addon: reclaim, run, stop, admissions, dependencies, facets, backups",
 		"eventing: run",
-		"secrets: dependencies, facets",
+		"secrets: reclaim, quotas, admissions, dependencies, facets, backups",
 		"config: ",
 		"invoke: dependencies",
 	}, logged.Providers)

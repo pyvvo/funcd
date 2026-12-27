@@ -62,8 +62,9 @@ func Addon(rc ReadChecker) Binding {
 	}, rc, nil, "")
 }
 
-// Secret checks a Function's Secret bindings (ADR-0321 Decision 4): each bound Secret's secret::read as the caller. It
-// reads no Secret and has no prober target, so a missing Secret passes and the start check answers for it.
+// Secret checks a Function's Secret bindings: each bound Secret's secret::read as the caller (ADR-0321 Decision 4), and
+// that a Store is Ready (ADR-0379 Decision 11). It has no prober target; a missing Secret passes, and the start check
+// answers for it.
 func Secret(rc ReadChecker) Binding {
 	return readBinding(local.DependencySecret, func(b *v1.FunctionBindings) []string {
 		out := make([]string, len(b.Secret))

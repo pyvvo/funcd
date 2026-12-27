@@ -848,23 +848,28 @@ func TestAppPreHookPartsFirst(t *testing.T) {
 	h := newHooked(t, nil)
 	h.create(hookedTodo("3.0.0", func(a *v1.App) {
 		a.Spec.ConfigMaps = []v1.ConfigMapEntry{{Name: "todo-settings", ConfigMapSpec: paris()}}
+		a.Spec.Secrets = append(a.Spec.Secrets, v1.SecretDeclaration{Name: "todo-tokens", Type: v1.SecretTypeStore},
+			v1.SecretDeclaration{Name: "todo-other", Type: v1.SecretTypeStore})
 		a.Spec.Lakes = []v1.LakeEntry{{Name: "todo-lake", LakeSpec: v1.LakeSpec{
 			Location: v1.LakeLocation{Bucket: "todo-files", Prefix: "lake"},
 			Bindings: v1.LakeBindings{Blob: []v1.FunctionBlob{{Alias: "lake", Bucket: "todo-files", Prefix: "lake"}}},
 		}}}
 		m := &a.Spec.Functions[1]
 		m.Bindings.Config = []v1.ObjectName{"todo-settings"}
+		m.Bindings.Secret = append(m.Bindings.Secret, "todo-tokens")
 		m.Bindings.Lake = []v1.FunctionLake{{Alias: "lake", Lake: "todo-lake"}}
 	}))
 	h.reconcile()
 	for _, k := range []v1.ObjectRef{
 		{Kind: v1.KindConfigMap, Name: storedSettings(paris())}, {Kind: v1.KindKVStore, Name: "todo-store"},
 		{Kind: v1.KindBucket, Name: "todo-files"}, {Kind: v1.KindLake, Name: "todo-lake"}, {Kind: v1.KindFunction, Name: "todo-migrate"},
+		{Kind: v1.KindSecret, Name: "todo-tokens"},
 	} {
 		require.NotNil(t, h.get(k.Kind, k.Name), "%s/%s is written before the pre-hook", k.Kind, k.Name)
 	}
 	require.Equal(t, []v1.ObjectName{storedSettings(paris())}, h.get(v1.KindFunction, "todo-migrate").(*v1.Function).Spec.Bindings.Config)
-	for _, k := range []v1.ObjectRef{{Kind: v1.KindKVStore, Name: "todo-cache"}, {Kind: v1.KindBucket, Name: "todo-tmp"}, {Kind: v1.KindFunction, Name: "todo-api"}} {
+	for _, k := range []v1.ObjectRef{{Kind: v1.KindKVStore, Name: "todo-cache"}, {Kind: v1.KindBucket, Name: "todo-tmp"}, {Kind: v1.KindSecret, Name: "todo-other"},
+		{Kind: v1.KindFunction, Name: "todo-api"}} {
 		require.Nil(t, h.get(k.Kind, k.Name), "%s/%s waits for the pre-hook", k.Kind, k.Name)
 	}
 	h.markReady(v1.KindFunction, "todo-migrate")

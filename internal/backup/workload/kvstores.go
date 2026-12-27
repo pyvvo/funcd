@@ -23,24 +23,49 @@ type KVLoader interface {
 // the driver offers none), each record's value framed with its key's expiry (EncodeKV, ADR-0320), which a Restore loads
 // with load into the KVStore as, or into the store itself, emptied first.
 func KVStores(st store.Store, export func(prefix string) snapshot.Source, load KVLoader) MemberKind {
-	return kvStores{st: st, export: export, load: load}
+	return kvStores{kind: v1.KindKVStore, dir: "kv", prefix: KVPrefix, values: asStored{}, st: st, export: export, load: load}
 }
 
+// StoredValues turns what the KV engine keeps at record into what a copy holds, and back. Ready refuses a load before
+// its first write.
+type StoredValues interface {
+	Ready(op string) error
+	Open(record string, stored []byte) ([]byte, error)
+	Seal(record string, value []byte) ([]byte, error)
+}
+
+// asStored copies a value as the engine keeps it.
+type asStored struct{}
+
+func (asStored) Ready(string) error                      { return nil }
+func (asStored) Open(_ string, v []byte) ([]byte, error) { return v, nil }
+func (asStored) Seal(_ string, v []byte) ([]byte, error) { return v, nil }
+
+// kvStores is a kind whose stores live in the KV engine: each under prefix, its copy under dir.
 type kvStores struct {
+	kind   v1.Kind
+	dir    string
+	prefix func(v1.NamespaceName, v1.ObjectName) string
+	values StoredValues
 	st     store.Store
 	export func(prefix string) snapshot.Source
 	load   KVLoader
 }
 
-func (kvStores) Kind() v1.Kind { return v1.KindKVStore }
+func (k kvStores) Kind() v1.Kind { return k.kind }
 
 func (k kvStores) Write(ctx context.Context, w FileWriter, ns v1.NamespaceName, m Member) (MemberFile, error) {
 	if k.export == nil {
 		return MemberFile{}, fault.Unavailablef("workload.Write", "member %s/%s: the KV driver exports no store", m.Kind, m.Name)
 	}
-	f, err := w.File(ctx, "kv/"+string(m.Name), func(emit func(snapshot.Record) error) error {
-		_, err := k.export(KVPrefix(ns, m.Name)).Snapshot(ctx, func(r snapshot.Record) error {
-			return emit(snapshot.Record{Key: r.Key, Value: EncodeKV(r.ExpiresAt, r.Value)})
+	prefix := k.prefix(ns, m.Name)
+	f, err := w.File(ctx, k.dir+"/"+string(m.Name), func(emit func(snapshot.Record) error) error {
+		_, err := k.export(prefix).Snapshot(ctx, func(r snapshot.Record) error {
+			v, err := k.values.Open(prefix+string(r.Key), r.Value)
+			if err != nil {
+				return err
+			}
+			return emit(snapshot.Record{Key: r.Key, Value: EncodeKV(r.ExpiresAt, v)})
 		})
 		return err
 	})
@@ -50,24 +75,32 @@ func (k kvStores) Write(ctx context.Context, w FileWriter, ns v1.NamespaceName, 
 	return MemberFile{Kind: m.Kind, Name: m.Name, Files: []backup.StoreFile{f}}, nil
 }
 
-func (kvStores) Parse(seg []string) (v1.BackupMember, int, bool) {
-	if len(seg) < 3 || seg[0] != "kv" {
+func (k kvStores) Parse(seg []string) (v1.BackupMember, int, bool) {
+	if len(seg) < 3 || seg[0] != k.dir {
 		return v1.BackupMember{}, 0, false
 	}
-	return v1.BackupMember{Kind: v1.KindKVStore, Name: v1.ObjectName(seg[1])}, 0, true
+	return v1.BackupMember{Kind: k.kind, Name: v1.ObjectName(seg[1])}, 0, true
 }
 
 func (k kvStores) Destination(ctx context.Context, ns v1.NamespaceName, rm v1.RestoreMember) (Destination, error) {
 	dest := cmp.Or(rm.As, rm.Name)
-	if _, err := k.st.Get(ctx, v1.KindKVStore.GVK(), ns, dest); err != nil {
+	obj, err := k.st.Get(ctx, k.kind.GVK(), ns, dest)
+	if err == nil {
+		err = holdsStore(obj)
+	}
+	if err == nil {
+		err = k.values.Ready("workload.Destination")
+	}
+	if err != nil {
 		return nil, err
 	}
-	return kvDestination{load: k.load, prefix: KVPrefix(ns, dest), inPlace: rm.InPlace}, nil
+	return kvDestination{load: k.load, prefix: k.prefix(ns, dest), values: k.values, inPlace: rm.InPlace}, nil
 }
 
 type kvDestination struct {
 	load    KVLoader
 	prefix  string
+	values  StoredValues
 	inPlace bool
 }
 
@@ -100,6 +133,9 @@ func (d kvDestination) Load(ctx context.Context, f MemberFile, open RecordOpener
 			return r, err
 		}
 		at, v, err := DecodeKV(r.Value)
+		if err == nil {
+			v, err = d.values.Seal(d.prefix+string(r.Key), v)
+		}
 		return snapshot.Record{Key: r.Key, Value: v, ExpiresAt: at}, err
 	}))
 }

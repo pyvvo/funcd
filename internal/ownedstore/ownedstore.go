@@ -130,7 +130,7 @@ type SecretGap struct {
 	Index int
 	Name  v1.ObjectName
 	Key   string
-	Owner v1.WorkloadRef // the stored Secret's spec.owner, zero when the Secret is missing (ADR-0357 Decision 2)
+	Owner v1.WorkloadRef // the Store's owner, zero for a config Secret and one that is missing (ADR-0357 Decision 2)
 }
 
 // Reason is SecretNotFound or SecretKeyMissing.
@@ -149,10 +149,16 @@ func (g SecretGap) Message() string {
 	return fmt.Sprintf("spec.secrets[%d]: Secret %q lacks the declared key %s; waiting", g.Index, g.Name, g.Key)
 }
 
+// StoreKeys reports whether a Secret of type Store holds a key, whose value it never opens (ADR-0379 Decision 11).
+type StoreKeys interface {
+	Has(ctx context.Context, ns v1.NamespaceName, store v1.ObjectName, key string) (bool, error)
+}
+
 // CheckSecrets gets each Secret decls declares in ns, in declaration order, and returns the first gap, nil when every
-// one exists with every declared key (ADR-0213 Decision 8). It tests key membership only and only reads.
-func CheckSecrets(ctx context.Context, st store.Store, ns v1.NamespaceName, decls []v1.SecretDeclaration) (*SecretGap, error) {
-	gaps, err := secretGaps(ctx, "ownedstore.CheckSecrets", st, ns, decls, true)
+// one exists with every declared key (ADR-0213 Decision 8), a Store's asked of keys (nil: none holds one). It tests key
+// membership only and only reads.
+func CheckSecrets(ctx context.Context, st store.Store, keys StoreKeys, ns v1.NamespaceName, decls []v1.SecretDeclaration) (*SecretGap, error) {
+	gaps, err := secretGaps(ctx, "ownedstore.CheckSecrets", st, keys, ns, decls, true)
 	if err != nil || len(gaps) == 0 {
 		return nil, err
 	}
@@ -161,17 +167,48 @@ func CheckSecrets(ctx context.Context, st store.Store, ns v1.NamespaceName, decl
 
 // SecretGaps returns every gap of decls in ns, one per declared Secret that is not complete, in declaration order
 // (ADR-0357 Decision 2), as CheckSecrets reads them.
-func SecretGaps(ctx context.Context, st store.Store, ns v1.NamespaceName, decls []v1.SecretDeclaration) ([]SecretGap, error) {
-	return secretGaps(ctx, "ownedstore.SecretGaps", st, ns, decls, false)
+func SecretGaps(ctx context.Context, st store.Store, keys StoreKeys, ns v1.NamespaceName, decls []v1.SecretDeclaration) ([]SecretGap, error) {
+	return secretGaps(ctx, "ownedstore.SecretGaps", st, keys, ns, decls, false)
 }
 
 // secretGaps gets each Secret decls declares in ns, in declaration order, and returns its gaps, ending at the first
-// when first is set; op names the caller in an error.
-func secretGaps(ctx context.Context, op string, st store.Store, ns v1.NamespaceName, decls []v1.SecretDeclaration, first bool) ([]SecretGap, error) {
+// when first is set; op names the caller in an error. A Store that an entry defines is no gap itself, since its definer
+// writes it after this check: it is one only for a key it lacks, or would lack, with the entry's owner (ADR-0379
+// Decision 8).
+func secretGaps(ctx context.Context, op string, st store.Store, keys StoreKeys, ns v1.NamespaceName, decls []v1.SecretDeclaration,
+	first bool) ([]SecretGap, error) {
+	inStore := func(name v1.ObjectName) func(string) (bool, error) {
+		return func(key string) (bool, error) {
+			if keys == nil {
+				return false, nil
+			}
+			return keys.Has(ctx, ns, name, key)
+		}
+	}
 	var out []SecretGap
+	add := func(g SecretGap, declared []string, has func(string) (bool, error)) error {
+		for _, key := range declared {
+			ok, err := has(key)
+			if err != nil {
+				return fault.Wrapf(err, fault.KindOf(err), op, "look for key %s of secret %q", key, g.Name)
+			}
+			if !ok {
+				g.Key = key
+				out = append(out, g)
+				return nil
+			}
+		}
+		return nil
+	}
 	for i, d := range decls {
 		if first && len(out) > 0 {
 			break
+		}
+		if d.Defines() {
+			if err := add(SecretGap{Index: i, Name: d.Name, Owner: d.Owner}, d.Keys, inStore(d.Name)); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		obj, err := st.Get(ctx, v1.KindSecret.GVK(), ns, d.Name)
 		if fault.KindOf(err) == fault.NotFound {
@@ -185,11 +222,13 @@ func secretGaps(ctx context.Context, op string, st store.Store, ns v1.NamespaceN
 		if !ok {
 			return nil, fault.Internalf(op, "object %s/%s is not a Secret", ns, d.Name)
 		}
-		for _, key := range d.Keys {
-			if _, has := sec.Spec.Data[key]; !has {
-				out = append(out, SecretGap{Index: i, Name: d.Name, Key: key, Owner: sec.Spec.Owner})
-				break
-			}
+		g := SecretGap{Index: i, Name: d.Name}
+		has := func(key string) (bool, error) { _, ok := sec.Spec.Data[key]; return ok, nil }
+		if sec.IsStore() { // an owner that an earlier release kept on a config Secret counts for nothing (ADR-0379 Decision 1)
+			g.Owner, has = sec.Spec.Owner, inStore(d.Name)
+		}
+		if err := add(g, d.Keys, has); err != nil {
+			return nil, err
 		}
 	}
 	return out, nil

@@ -124,8 +124,9 @@ func storeReady(t *testing.T, p *Platform, kind v1.Kind, name v1.ObjectName) (v1
 	return st.Phase, c, obj.GetObjectMeta().ResourceVersion
 }
 
-// scenario: health-storage-down — the KV probe fails ⇒ within health.storageProbeInterval every KVStore is Degraded,
-// Ready=False StorageUnreachable, and todo-api fails its dependency check; the probe passes again ⇒ all Ready. The same
+// scenario: health-storage-down — the KV probe fails ⇒ within health.storageProbeInterval every KVStore, and every
+// Secret of type Store, whose values are in the KV engine too (ADR-0379 Decision 9), is Degraded, Ready=False
+// StorageUnreachable, and todo-api fails its dependency check; the probe passes again ⇒ all Ready. The same
 // for the blob probe and every Bucket; a new Bucket is Ready=True at its generation after one pass; while the result
 // does not change, no status is written.
 func TestScenarioHealthStorageDown(t *testing.T) {
@@ -136,6 +137,8 @@ func TestScenarioHealthStorageDown(t *testing.T) {
 	b := &flakyBlob{Bucket: mem}
 	p := healthPlatform(t, kv, b)
 	todoParts(t, p)
+	create(t, p.cfg.store, &v1.Secret{TypeMeta: v1.TypeMeta{APIVersion: v1.KindSecret.GVK().APIVersion(), Kind: v1.KindSecret},
+		ObjectMeta: v1.ObjectMeta{Name: "todo-tokens", Namespace: "default", ResourceGroup: "rg1"}, Spec: v1.SecretSpec{Type: v1.SecretTypeStore}})
 	const wait, tick = 5 * time.Second, 5 * time.Millisecond
 	readyIs := func(kind v1.Kind, name v1.ObjectName, phase v1.Phase, status v1.ConditionStatus, reason, msg string) func() bool {
 		return func() bool {
@@ -151,6 +154,7 @@ func TestScenarioHealthStorageDown(t *testing.T) {
 	}
 
 	require.Eventually(t, readyIs(v1.KindKVStore, "todo-store", v1.PhaseReady, v1.ConditionTrue, "", ""), wait, tick)
+	require.Eventually(t, readyIs(v1.KindSecret, "todo-tokens", v1.PhaseReady, v1.ConditionTrue, "", ""), wait, tick)
 	require.Eventually(t, readyIs(v1.KindBucket, "todo-files", v1.PhaseReady, v1.ConditionTrue, "", ""), wait, tick,
 		"a new Bucket is Ready at its generation after one pass")
 	require.Eventually(t, checkIs(http.StatusOK, nil), wait, tick)
@@ -177,6 +181,8 @@ func TestScenarioHealthStorageDown(t *testing.T) {
 	kv.down.Store(true)
 	require.Eventually(t, readyIs(v1.KindKVStore, "todo-store", v1.PhaseDegraded, v1.ConditionFalse, "StorageUnreachable",
 		"kvstore.test: the engine is closed"), wait, tick)
+	require.Eventually(t, readyIs(v1.KindSecret, "todo-tokens", v1.PhaseDegraded, v1.ConditionFalse, "StorageUnreachable",
+		"kvstore.test: the engine is closed"), wait, tick)
 	require.Eventually(t, checkIs(http.StatusServiceUnavailable, &local.DependencyReport{Kind: "kv", Binding: "store",
 		Reason: "StorageUnreachable", Message: "kvstore.test: the engine is closed"}), wait, tick)
 	phase, _, _ := storeReady(t, p, v1.KindBucket, "todo-files")
@@ -184,6 +190,7 @@ func TestScenarioHealthStorageDown(t *testing.T) {
 
 	kv.down.Store(false)
 	require.Eventually(t, readyIs(v1.KindKVStore, "todo-store", v1.PhaseReady, v1.ConditionTrue, "", ""), wait, tick)
+	require.Eventually(t, readyIs(v1.KindSecret, "todo-tokens", v1.PhaseReady, v1.ConditionTrue, "", ""), wait, tick)
 	require.Eventually(t, checkIs(http.StatusOK, nil), wait, tick)
 
 	b.down.Store(true)

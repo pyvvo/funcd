@@ -5,6 +5,8 @@
 - **Superseded in part by**: [ADR-0252](0252-app-scenarios-under-the-new-resource-shape.md) (2026-10-19) — the scenarios `app-config-change-rolls` (its last case: a hand-made ConfigMap is declared by `ref`) and `app-secret-declared` (its environment assertions, under ADR-0249: the key is read through `ctx.secret`).
 - **Superseded in part by**: [ADR-0337](0337-an-app-template-carries-its-add-on.md) (2026-11-22) — Decision 7 (an add-on part's Secrets are declared).
 - **Superseded in part by**: [ADR-0357](0357-an-app-never-waits-for-its-stacks-and-a-part-waits-for-their-outputs.md) (2026-11-24) — Decision 8: a declared Secret that a Job of the App owns and that lacks a key stops no pass, and the parts that name it lag.
+- **Superseded in part by**: [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) (2026-12-27) —
+  Decisions 6 and 8 (a `secrets` entry may define a Store, `keys` may be empty, and a Store's keys are its entries)
 - **Date**: 2026-10-08 (self-accepted 2026-10-10 under adr-batch after drafting, three-lens judging with a skeptic per
   finding, cross-ADR audits and alignment with the disaster-recovery ADRs)
 - **Deciders**: green-0-rabbit

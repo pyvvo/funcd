@@ -39,6 +39,7 @@ import (
 	"github.com/pyvvo/funcd/internal/quota"
 	"github.com/pyvvo/funcd/internal/runtime"
 	addonsvc "github.com/pyvvo/funcd/internal/services/addon"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/volume"
 	"github.com/pyvvo/funcd/internal/workflow"
@@ -57,6 +58,19 @@ func WithStore(s store.Store) Option {
 // WithKVStore injects the function-facing KV driver (ADR-0066/0069). Absent ⇒ the in-memory driver.
 func WithKVStore(kv kvstore.KV) Option {
 	return func(c *config) error { c.kvStore = kv; return nil }
+}
+
+// WithSecretStores sets how Secrets of type Store keep their values (ADR-0379 Decision 5); key, the 32-byte Secrets key,
+// goes with ModeSealed only. Absent ⇒ a Store takes no value, EncryptionKeyMissing, but under InMemory.
+func WithSecretStores(mode secretsvc.Mode, key []byte) Option {
+	return func(c *config) error {
+		sealer, err := secretsvc.NewSealer(mode, key)
+		if err != nil {
+			return fault.Wrapf(err, fault.KindOf(err), "funcd.WithSecretStores", "the Stores' values")
+		}
+		c.secretStores, c.secretStoreMode = sealer, mode
+		return nil
+	}
 }
 
 // WithSQLDatabaseQuota sets the per-namespace SQLDatabase count cap enforced at admission (ADR-0232,

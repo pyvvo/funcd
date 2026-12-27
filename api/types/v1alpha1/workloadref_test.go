@@ -18,7 +18,7 @@ func TestOwnersNameTheirKind(t *testing.T) {
 	meta := ObjectMeta{Name: "x", Namespace: "team", ResourceGroup: "rg1"}
 	tm := func(k Kind) TypeMeta { return TypeMeta{APIVersion: k.GVK().APIVersion(), Kind: k} }
 	secret := func(o WorkloadRef) error {
-		return (&Secret{TypeMeta: tm(KindSecret), ObjectMeta: meta, Spec: SecretSpec{Owner: o}}).Validate()
+		return (&Secret{TypeMeta: tm(KindSecret), ObjectMeta: meta, Spec: SecretSpec{Type: SecretTypeStore, Owner: o}}).Validate()
 	}
 	db := func(o WorkloadRef) error {
 		return (&SQLDatabase{TypeMeta: tm(KindSQLDatabase), ObjectMeta: meta, Spec: SQLDatabaseSpec{Owner: o}}).Validate()
@@ -39,7 +39,7 @@ func TestOwnersNameTheirKind(t *testing.T) {
 		ok    []WorkloadRef
 		not   []WorkloadRef
 	}{
-		{"a Secret's owner", secret, []WorkloadRef{FunctionOwner("tofu"), JobOwner("tofu"), {}}, []WorkloadRef{LakeOwner("tofu"), {Kind: KindApp, Name: "tofu"}}},
+		{"a Store's owner", secret, []WorkloadRef{FunctionOwner("tofu"), JobOwner("tofu"), {}}, []WorkloadRef{LakeOwner("tofu"), {Kind: KindApp, Name: "tofu"}}},
 		{"a database's owner", db, []WorkloadRef{FunctionOwner("tofu"), JobOwner("tofu"), LakeOwner("tofu")}, []WorkloadRef{{Kind: KindSite, Name: "tofu"}, JobOwner("Not_A_Label")}},
 		{"a prefix's owner", prefix, []WorkloadRef{FunctionOwner("tofu"), JobOwner("tofu"), LakeOwner("tofu")}, []WorkloadRef{{Kind: KindWorkflow, Name: "tofu"}}},
 		{"a table's owner", kvTable, []WorkloadRef{FunctionOwner("tofu"), JobOwner("tofu"), {}},

@@ -12,28 +12,24 @@ import (
 	"github.com/pyvvo/funcd/internal/platform/quarantine"
 )
 
-// quarantineRoot is the KV substrate's quarantine (ADR-0288 Decision 2). Its first segment is no DNS label, so the
-// stores and deletedStores never read it as a store.
-const quarantineRoot = ".quarantine/"
+// Quarantine is the quarantine.Store and quarantine.Returner of a Space's stores (ADR-0288 Decision 2): entry
+// <ns>/<store>/<since> holds its state at <root><ns>/<store>/<since>/state and the store's keys under …/<since>/data/.
+type Quarantine struct{ r *Reclaimer }
 
-// Quarantine is the KV stores' quarantine.Store and quarantine.Returner: entry <ns>/<store>/<since> holds its state
-// at .quarantine/<ns>/<store>/<since>/state and the store's keys under …/<since>/data/.
-type Quarantine struct{ r *Reconciler }
-
-// Quarantine is the reconciler's quarantine.
-func (r *Reconciler) Quarantine() Quarantine { return Quarantine{r: r} }
+// Quarantine is the space's quarantine.
+func (r *Reclaimer) Quarantine() Quarantine { return Quarantine{r: r} }
 
 var (
 	_ quarantine.Store    = Quarantine{}
 	_ quarantine.Returner = Quarantine{}
 )
 
-func entryPrefix(ns v1.NamespaceName, name v1.ObjectName, since time.Time) string {
-	return quarantineRoot + string(ns) + "/" + string(name) + "/" + quarantine.Stamp(since) + "/"
+func (s Space) entryPrefix(ns v1.NamespaceName, name v1.ObjectName, since time.Time) string {
+	return s.Quarantine + string(ns) + "/" + string(name) + "/" + quarantine.Stamp(since) + "/"
 }
 
-func storeRef(ns v1.NamespaceName, name v1.ObjectName) quarantine.Ref {
-	return quarantine.Ref{ObjectRef: v1.ObjectRef{Kind: v1.KindKVStore, Namespace: ns, Name: name}}
+func (s Space) ref(ns v1.NamespaceName, name v1.ObjectName) quarantine.Ref {
+	return quarantine.Ref{ObjectRef: v1.ObjectRef{Kind: s.Kind, Namespace: ns, Name: name}}
 }
 
 // Move copies ref's keys into its moving entry, or a new one dated now, then drops the store's prefix and writes the
@@ -53,11 +49,11 @@ func (q Quarantine) Move(ctx context.Context, ref quarantine.Ref, now time.Time)
 			e = x
 		}
 	}
-	dst := entryPrefix(ref.Namespace, ref.Name, e.Since)
+	dst := q.r.space.entryPrefix(ref.Namespace, ref.Name, e.Since)
 	if err := q.r.kv.Put(ctx, dst+"state", []byte(quarantine.Moving)); err != nil {
 		return quarantine.Entry{}, fault.Wrapf(err, fault.KindOf(err), op, "write the entry of %s", ref)
 	}
-	src := storePrefix(ref.Namespace, ref.Name)
+	src := q.r.space.Prefix(ref.Namespace, ref.Name)
 	if err := q.copyKeys(ctx, src, dst+"data/"); err != nil {
 		return quarantine.Entry{}, fault.Wrapf(err, fault.KindOf(err), op, "copy %s", ref)
 	}
@@ -72,7 +68,7 @@ func (q Quarantine) Move(ctx context.Context, ref quarantine.Ref, now time.Time)
 }
 
 // settle writes kept each moving entry with nothing left to move (Decision 3): its source is empty (a crash after the
-// drop), or a KVStore of the name exists again, whose keys not yet moved stay with it. An entry whose source still
+// drop), or a store of the name exists again, whose keys not yet moved stay with it. An entry whose source still
 // holds keys and whose store is not found stays moving: the next start resumes it.
 func (q Quarantine) settle(ctx context.Context) error {
 	entries, err := q.List(ctx)
@@ -84,40 +80,40 @@ func (q Quarantine) settle(ctx context.Context) error {
 		if e.State != quarantine.Moving {
 			continue
 		}
-		keys, err := q.r.kv.List(ctx, storePrefix(e.Namespace, e.Name))
+		keys, err := q.r.kv.List(ctx, q.r.space.Prefix(e.Namespace, e.Name))
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
 		if len(keys) > 0 {
-			_, gerr := q.r.store.Get(ctx, v1.KindKVStore.GVK(), e.Namespace, e.Name)
+			ok, gerr := q.r.exists(ctx, e.Namespace, e.Name)
 			if gerr != nil {
-				if fault.KindOf(gerr) != fault.NotFound {
-					errs = append(errs, gerr)
-				}
+				errs = append(errs, gerr)
+			}
+			if !ok {
 				continue
 			}
 		}
-		errs = append(errs, q.r.kv.Put(ctx, entryPrefix(e.Namespace, e.Name, e.Since)+"state", []byte(quarantine.Kept)))
+		errs = append(errs, q.r.kv.Put(ctx, q.r.space.entryPrefix(e.Namespace, e.Name, e.Since)+"state", []byte(quarantine.Kept)))
 	}
 	return errors.Join(errs...)
 }
 
-// List returns every entry under .quarantine/, its state read from its state key; one with data and no state reads
-// kept.
+// List returns every entry of the space's quarantine, its state read from its state key; one with data and no state
+// reads kept.
 func (q Quarantine) List(ctx context.Context) ([]quarantine.Entry, error) {
 	const op = "services.kv.Quarantine.List"
 	if q.r.kv == nil {
 		return nil, nil
 	}
-	keys, err := q.r.kv.List(ctx, quarantineRoot)
+	keys, err := q.r.kv.List(ctx, q.r.space.Quarantine)
 	if err != nil {
 		return nil, fault.Wrapf(err, fault.KindOf(err), op, "list the quarantine")
 	}
 	var out []quarantine.Entry
 	seen := map[string]bool{}
 	for _, k := range keys {
-		parts := strings.SplitN(strings.TrimPrefix(k, quarantineRoot), "/", 4)
+		parts := strings.SplitN(strings.TrimPrefix(k, q.r.space.Quarantine), "/", 4)
 		if len(parts) < 4 {
 			continue
 		}
@@ -126,7 +122,7 @@ func (q Quarantine) List(ctx context.Context) ([]quarantine.Entry, error) {
 		if err != nil || ns.Validate() != nil || name.Validate() != nil {
 			continue
 		}
-		prefix := entryPrefix(ns, name, since)
+		prefix := q.r.space.entryPrefix(ns, name, since)
 		if seen[prefix] {
 			continue
 		}
@@ -135,7 +131,7 @@ func (q Quarantine) List(ctx context.Context) ([]quarantine.Entry, error) {
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, quarantine.Entry{Ref: storeRef(ns, name), Since: since, State: st})
+		out = append(out, quarantine.Entry{Ref: q.r.space.ref(ns, name), Since: since, State: st})
 	}
 	return out, nil
 }
@@ -160,7 +156,7 @@ func (q Quarantine) Expire(ctx context.Context, cutoff time.Time) ([]quarantine.
 		if !e.Expired(cutoff) {
 			continue
 		}
-		if err := q.r.kv.DropPrefix(entryPrefix(e.Namespace, e.Name, e.Since)); err != nil {
+		if err := q.r.kv.DropPrefix(q.r.space.entryPrefix(e.Namespace, e.Name, e.Since)); err != nil {
 			errs = append(errs, fault.Wrapf(err, fault.KindOf(err), "services.kv.Quarantine.Expire", "drop the entry of %s", e.Ref))
 			continue
 		}
@@ -184,7 +180,7 @@ func (q Quarantine) Return(ctx context.Context, ref quarantine.Ref, since time.T
 	if err != nil {
 		return err
 	}
-	src, dst := entryPrefix(e.Namespace, e.Name, e.Since), storePrefix(ref.Namespace, ref.Name)
+	src, dst := q.r.space.entryPrefix(e.Namespace, e.Name, e.Since), q.r.space.Prefix(ref.Namespace, ref.Name)
 	if e.State == quarantine.Kept {
 		keys, err := q.r.kv.List(ctx, dst)
 		if err != nil {

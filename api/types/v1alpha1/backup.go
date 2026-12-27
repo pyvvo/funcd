@@ -58,11 +58,13 @@ type BackupScope struct {
 	Buckets   []ObjectName `json:"buckets,omitempty" doc:"Buckets of the namespace to copy, by name, each once. A Bucket's copy holds none of the data of the Lakes located on its prefixes: each of them is copied as a member of its own."`
 	Lakes     []ObjectName `json:"lakes,omitempty" doc:"Lakes of the namespace to copy, by name, each once. A Lake located on a prefix of a listed Bucket is copied without being named here. A Lake that deletes files during each of a run's copies, as a busy one may, fails the Backup with reason LakeUnstable, and so does a Bucket that brings it in."`
 	Databases []ObjectName `json:"databases,omitempty" doc:"SQLDatabases of the namespace to copy, by name, each once. A database whose engine is not Ready fails the Backup with reason EngineNotReady."`
+	// Secrets are Secrets of type Store (ADR-0379 Decision 10).
+	Secrets []ObjectName `json:"secrets,omitempty" doc:"Secrets of type Store of the namespace to copy, by name, each once: the copy holds the values, encrypted to the schedule's recipients like every member. A Secret of type Opaque is copied by no schedule and fails the Backup with reason MemberNotFound."`
 	// Volumes are local Function volumes, each "<function>/<name>" (ADR-0262 Decision 11).
 	Volumes       []string          `json:"volumes,omitempty" doc:"Local volumes of the namespace's Functions to copy, each as <function>/<name>, both DNS-1123 labels, and listed once. A volume is read live, file by file, so its copy is not a single point in time."`
 	Addons        []ObjectName      `json:"addons,omitempty" doc:"Add-on objects of the namespace to copy, by name, whatever their kind, each once: each copy is the newest snapshot that the object's engine wrote under its Addon's snapshot.path, copied as it is. An object whose Addon declares no snapshot, or whose engine has written none yet, fails the Backup with reason NoSnapshot."`
-	App           ObjectName        `json:"app,omitempty" doc:"An App of the namespace: each Backup copies the stores of its kv, buckets, lakes and sql entries, ref entries included, and the local volumes of the Functions it declares. Set it alone, with no other scope field."`
-	ResourceGroup ResourceGroupName `json:"resourceGroup,omitempty" doc:"A resource group of the namespace: each Backup copies its KVStores, Buckets, Lakes and SQLDatabases, and its add-on objects whose Addon declares a snapshot, but not its Functions' local volumes. Set it alone, with no other scope field."`
+	App           ObjectName        `json:"app,omitempty" doc:"An App of the namespace: each Backup copies the stores of its kv, buckets, lakes and sql entries, ref entries included, the Secrets of type Store that its secrets entries define or declare, and the local volumes of the Functions it declares. Set it alone, with no other scope field."`
+	ResourceGroup ResourceGroupName `json:"resourceGroup,omitempty" doc:"A resource group of the namespace: each Backup copies its KVStores, Buckets, Lakes, SQLDatabases and Secrets of type Store, and its add-on objects whose Addon declares a snapshot, but not its Functions' local volumes. Set it alone, with no other scope field."`
 }
 
 // BackupTarget is an s3:// URL and the Secret of its write credential (Decision 6).
@@ -120,7 +122,7 @@ type BackupStatus struct {
 
 // BackupMember is one store a Backup copied and the bytes it stored.
 type BackupMember struct {
-	Kind  Kind       `json:"kind" doc:"The member's kind: KVStore, Bucket, Lake, SQLDatabase, Function for a Function's local volume, or an add-on's kind for an add-on object."`
+	Kind  Kind       `json:"kind" doc:"The member's kind: KVStore, Bucket, Lake, SQLDatabase, Secret for a Secret of type Store, Function for a Function's local volume, or an add-on's kind for an add-on object."`
 	Name  ObjectName `json:"name" doc:"The member's name: the store's, or for a volume, its Function's."`
 	Bytes int64      `json:"bytes,omitempty" doc:"The size of the member's sealed copy on the target, in bytes."`
 	// Volume, with Kind Function, names the Function's local volume the member is (ADR-0262 Decision 11).
@@ -149,12 +151,12 @@ type RestoreSource struct {
 	IdentitySecret    ObjectName `json:"identitySecret,omitempty" doc:"A Secret of the namespace whose AGE_IDENTITY key holds age identities, X25519 or hybrid and not passphrase-encrypted, one of them for a recipient the Backup is sealed to. It is required: a Restore without it is refused."`
 }
 
-// RestoreMember is one member of the Backup and exactly one target: as (an empty KVStore, Bucket or SQLDatabase, or
+// RestoreMember is one member of the Backup and exactly one target: as (an empty KVStore, Bucket, SQLDatabase or Store, or
 // the empty volume of another Function), asLocation (an empty bucket prefix where no Lake is located, for a Lake) or
 // inPlace. A Bucket's member acts only outside the prefixes of the Lakes on its destination, so restoring a Lake takes
 // naming that Lake too (ADR-0312).
 type RestoreMember struct {
-	Kind       Kind          `json:"kind" doc:"The member's kind, as the Backup's status.members lists it: KVStore, Bucket, Lake, SQLDatabase, Function for a Function's local volume, or an add-on's kind for an add-on object, which takes inPlace only."`
+	Kind       Kind          `json:"kind" doc:"The member's kind, as the Backup's status.members lists it: KVStore, Bucket, Lake, SQLDatabase, Secret, Function for a Function's local volume, or an add-on's kind for an add-on object, which takes inPlace only."`
 	Name       ObjectName    `json:"name" doc:"The member's name, as the Backup's status.members lists it: the store's, or for a volume, its Function's. A member the copy does not hold fails the Restore with reason MemberNotFound."`
 	As         ObjectName    `json:"as,omitempty" doc:"The destination: the name of an existing, empty store of the member's kind in the namespace, or for a volume, of a Function whose local volume of that name is empty. A SQLDatabase is empty with no table, view, index or trigger and no Function binding it. Exactly one of as, asLocation and inPlace; a Lake takes asLocation or inPlace."`
 	AsLocation *LakeLocation `json:"asLocation,omitempty" doc:"For a Lake: the bucket and prefix that receive its copy, where no Lake is located and nothing is stored yet; a Lake located there afterwards reads it. The bucket must exist and may not be one this Restore restores in place. Exactly one of as, asLocation and inPlace."`
@@ -271,7 +273,7 @@ func (s BackupScheduleSpec) validate(op string) error {
 
 // validate refuses a scope in no form or in two, and a name that is not a DNS label or repeats another.
 func (s BackupScope) validate(op string) error {
-	names := len(s.KVStores) + len(s.Buckets) + len(s.Lakes) + len(s.Databases) + len(s.Volumes) + len(s.Addons)
+	names := len(s.KVStores) + len(s.Buckets) + len(s.Lakes) + len(s.Databases) + len(s.Secrets) + len(s.Volumes) + len(s.Addons)
 	forms := 0
 	for _, set := range []bool{names > 0, s.App != "", s.ResourceGroup != ""} {
 		if set {
@@ -279,12 +281,12 @@ func (s BackupScope) validate(op string) error {
 		}
 	}
 	if forms != 1 {
-		return fault.Invalidf(op, "spec.scope sets %d forms: want one of kvStores, buckets, lakes, databases, volumes and addons, app, or resourceGroup", forms)
+		return fault.Invalidf(op, "spec.scope sets %d forms: want one of kvStores, buckets, lakes, databases, secrets, volumes and addons, app, or resourceGroup", forms)
 	}
 	for _, l := range []struct {
 		field string
 		names []ObjectName
-	}{{"kvStores", s.KVStores}, {"buckets", s.Buckets}, {"lakes", s.Lakes}, {"databases", s.Databases}, {"addons", s.Addons}} {
+	}{{"kvStores", s.KVStores}, {"buckets", s.Buckets}, {"lakes", s.Lakes}, {"databases", s.Databases}, {"secrets", s.Secrets}, {"addons", s.Addons}} {
 		seen := make(map[ObjectName]bool, len(l.names))
 		for i, n := range l.names {
 			if !dnsLabel.MatchString(string(n)) {
@@ -374,7 +376,7 @@ func (r *Restore) InPlace() bool {
 func (r *Restore) Ended() bool { return r.Status.Phase == RunSucceeded || r.Status.Phase == RunFailed }
 
 // Validate enforces Decision 7's shape: a name of at most 56 characters, the Backup and the two Secrets named, and
-// each member a KVStore, Bucket, Lake, SQLDatabase, Function volume or add-on object, once, with exactly one target of
+// each member a KVStore, Bucket, Lake, SQLDatabase, Store, Function volume or add-on object, once, with exactly one target of
 // its kind: an add-on object's is inPlace (ADR-0333 Decision 3).
 func (r *Restore) Validate() error {
 	const op = "Restore.Validate"
@@ -453,7 +455,7 @@ func (m RestoreMember) validate(op, path string) error {
 		if m.As != "" && !dnsLabel.MatchString(string(m.As)) {
 			return fault.Invalidf(op, "%s.as %q is not a valid DNS-1123 label", path, m.As)
 		}
-	case KindKVStore, KindBucket, KindSQLDatabase:
+	case KindKVStore, KindBucket, KindSQLDatabase, KindSecret:
 		if m.AsLocation != nil {
 			return fault.Invalidf(op, "%s.asLocation applies to a Lake: a %s takes as or inPlace", path, m.Kind)
 		}
@@ -462,14 +464,14 @@ func (m RestoreMember) validate(op, path string) error {
 		}
 	case KindLake:
 		if m.As != "" {
-			return fault.Invalidf(op, "%s.as applies to a KVStore, Bucket or SQLDatabase: a Lake takes asLocation or inPlace", path)
+			return fault.Invalidf(op, "%s.as applies to a KVStore, Bucket, SQLDatabase or Secret: a Lake takes asLocation or inPlace", path)
 		}
 		if c := m.AsLocation; c != nil && (!dnsLabel.MatchString(string(c.Bucket)) || !dnsLabel.MatchString(c.Prefix)) {
 			return fault.Invalidf(op, "%s.asLocation %q/%q: bucket and prefix must be DNS-1123 labels", path, c.Bucket, c.Prefix)
 		}
 	default:
 		if !IsAddonKind(string(m.Kind)) {
-			return fault.Invalidf(op, "%s.kind %q: want KVStore, Bucket, Lake, SQLDatabase, Function or an add-on's kind", path, m.Kind)
+			return fault.Invalidf(op, "%s.kind %q: want KVStore, Bucket, Lake, SQLDatabase, Secret, Function or an add-on's kind", path, m.Kind)
 		}
 		if !m.InPlace {
 			return fault.Invalidf(op, "%s: an object of the add-on kind %s restores in place only: set inPlace, not as or asLocation", path, m.Kind)

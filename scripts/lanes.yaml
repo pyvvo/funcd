@@ -27,8 +27,9 @@
 #   ready   — the readiness gate for `limactl start`: kind + names polled until Ready (tries × 2s). Absent = no
 #             gate, for a lane whose suite deploys its resources itself.
 #   tokens  — ADR-0171 static credentials, name → token. Before funcd starts, the guest writes each to
-#             /etc/funcd/tokens/<name> (root, 0600) for the lane funcdconfig's auth.credentials; its funcdctl then
-#             applies and probes with the `developer` token. Absent = the built-in dev token.
+#             /etc/funcd/tokens/<name> (root, 0600) for the lane funcdconfig's auth.credentials, or for another key
+#             that names a file; its funcdctl then applies and probes with the `developer` token. Absent = the
+#             built-in dev token.
 #   venom   — the host-side Venom suite the recipe runs once the VM is up.
 #   optional — true = `just lima-example-all` skips the lane (scripts/lane.py --venom-lanes leaves it out);
 #             `just lima-example <name>` still runs it.
@@ -351,10 +352,10 @@ kv-claim:
   venom: e2e/kv-claim.venom.yml
 
 secret-writer:
-  description: In JS and in Python, a Secret's owner writes and deletes a key through context.secret, and a function that binds the Secret without owning it is refused with 403 until a Secret Data Writer grant (ADR-0327, ADR-0328).
+  description: In JS and in Python, a Store's owner writes and deletes a key through context.secret, and a function that binds the Store without owning it is refused with 403 until a Secret Data Writer grant (ADR-0327, ADR-0328). What they wrote outlasts an apply of the Store and a restart of funcd, sealed on disk (ADR-0379).
   module: github.com/pyvvo/funcd-typescript
   dir: examples/secret-writer
-  # Each language has its own Secret, owner and user, so the Python side stages under py/ via {from, to}. Each
+  # Each language has its own Store, owner and user, so the Python side stages under py/ via {from, to}. Each
   # fixtures/grant.yaml is staged, not applied: the Venom suite applies it after the user's write is refused.
   stage:
     - token-owner.mjs
@@ -391,6 +392,10 @@ secret-writer:
     - from: examples/secret-writer/fixtures/grant.yaml
       module: github.com/pyvvo/funcd-python
       to: py/fixtures/grant.yaml
+  # secrets-key is the 32 bytes of secrets.encryptionKeyFile, which seals the Stores' values
+  tokens:
+    developer: secret-writer-lane-developer
+    secrets-key: secret-writer-lane-key-32-bytes!
   push:
     - artifact: token-owner.mjs
       ref: token-owner

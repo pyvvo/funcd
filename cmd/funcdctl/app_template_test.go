@@ -505,6 +505,8 @@ func seedChild(t *testing.T, st store.Store, kind v1.Kind, name v1.ObjectName, o
 		o.Spec.Steps = []v1.WorkflowStep{{Name: "due", Function: &v1.FunctionStep{Image: "oci-layout://layout/todo-planner:1.0.0"}}}
 	case *v1.Revision:
 		o.Spec.Function = v1.ObjectRef{Kind: v1.KindFunction, Namespace: "team-a", Name: m.Name}
+	case *v1.Secret:
+		o.Spec.Type = v1.SecretTypeStore
 	}
 	*obj.GetObjectMeta() = v1.ObjectMeta{Name: name, Namespace: "team-a", ResourceGroup: "rg1", OwnerReferences: []v1.OwnerReference{{
 		ObjectRef: v1.ObjectRef{Kind: owner.GroupVersionKind().Kind, Namespace: "team-a", Name: m.Name},
@@ -532,8 +534,12 @@ func TestCLIAppDeleteReports(t *testing.T) {
 	app := applyTodo(t, c, v1.AppSpec{
 		KV:      []v1.KVStoreEntry{{Name: "todo-store"}, {Name: "todo-cache", Deletion: v1.DeletionDelete}, {Ref: "shared"}},
 		Buckets: []v1.BucketEntry{{Name: "todo-files"}, {Name: "todo-tmp", Deletion: v1.DeletionDelete}},
+		Secrets: []v1.SecretDeclaration{{Name: "todo-stripe-key"}, {Name: "todo-tokens", Type: v1.SecretTypeStore},
+			{Name: "todo-outputs", Type: v1.SecretTypeStore, Deletion: v1.DeletionDelete}},
 	})
 	seedAppRevision(t, st, "todo", app.UID, 1, app.Spec, v1.PhaseReady)
+	seedChild(t, st, v1.KindSecret, "todo-outputs", app, true)
+	seedChild(t, st, v1.KindSecret, "todo-tokens", app, false)
 	wf := seedChild(t, st, v1.KindWorkflow, "todo-plan", app, true)
 	fn := seedChild(t, st, v1.KindFunction, "todo-plan-due", wf, true)
 	seedChild(t, st, v1.KindRevision, "todo-plan-due-1", fn, true)
@@ -566,6 +572,7 @@ func TestCLIAppDeleteReports(t *testing.T) {
 	storeDelete(t, st, v1.KindWorkflow, "todo-plan")
 	storeDelete(t, st, v1.KindKVStore, "todo-cache")
 	storeDelete(t, st, v1.KindBucket, "todo-tmp")
+	storeDelete(t, st, v1.KindSecret, "todo-outputs")
 	run.waitOut(t, "waiting Revision/todo-plan-due-2\n")
 	storeDelete(t, st, v1.KindFunction, "todo-plan-due")
 	storeDelete(t, st, v1.KindRevision, "todo-plan-due-1", "todo-plan-due-2")
@@ -575,6 +582,7 @@ func TestCLIAppDeleteReports(t *testing.T) {
 	lines := strings.Split(strings.TrimSuffix(got, "\n"), "\n")
 	for _, want := range []string{
 		"deleted AppRevision/todo-1", "deleted Workflow/todo-plan", "deleted KVStore/todo-cache", "deleted Bucket/todo-tmp",
+		"deleted Secret/todo-outputs",
 		"waiting Function/todo-plan-due", "waiting Revision/todo-plan-due-1", "waiting Revision/todo-plan-due-2",
 		"deleted Function/todo-plan-due", "deleted Revision/todo-plan-due-1", "deleted Revision/todo-plan-due-2",
 	} {
@@ -584,7 +592,7 @@ func TestCLIAppDeleteReports(t *testing.T) {
 		}
 		require.Equal(t, 1, strings.Count(got, want+end), "%q once in:\n%s", want, got)
 	}
-	require.Equal(t, []string{"kept KVStore/todo-store", "kept Bucket/todo-files"}, lines[len(lines)-2:], got)
+	require.Equal(t, []string{"kept KVStore/todo-store", "kept Bucket/todo-files", "kept Secret/todo-tokens"}, lines[len(lines)-3:], got)
 	require.NotContains(t, got, "shared", "a ref store is not the App's")
 	require.NotContains(t, got, "other-api", "an object of another App is not in the tree")
 }
@@ -621,6 +629,12 @@ func TestAppTreeKinds(t *testing.T) {
 	require.NotContains(t, treeKinds(), v1.KindAddonObject, "the SDK serves no AddonObject route")
 	require.Contains(t, treeKinds(), v1.KindRevision, "a Function's Revisions are the App's grandchildren")
 	require.NotContains(t, treeKinds(), v1.KindSecret)
+	for want, app := range map[bool]*v1.App{
+		false: {Spec: v1.AppSpec{Secrets: []v1.SecretDeclaration{{Name: "todo-stripe-key"}}}},
+		true:  {Status: v1.AppStatus{Children: []v1.AppChild{{Kind: v1.KindSecret, Name: "dropped"}}}},
+	} {
+		require.Equal(t, want, slices.Contains(newAppTree(app).kinds, v1.KindSecret), "Secrets are listed only for an App with a Store")
+	}
 }
 
 // planBeforeApply plans one create while the App is not stored, and nothing once it is, as a stamped App plans: a

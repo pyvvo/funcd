@@ -86,7 +86,7 @@ func (r *Reconciler) accessIn(ctx context.Context, ns v1.NamespaceName) (accessI
 		return accessIndex{}, err
 	}
 	for _, o := range secrets {
-		if sec, ok := o.(*v1.Secret); ok && sec.Spec.Owner.Kind == v1.KindFunction {
+		if sec, ok := o.(*v1.Secret); ok && sec.IsStore() && sec.Spec.Owner.Kind == v1.KindFunction {
 			idx.owned[sec.Spec.Owner.Name] = append(idx.owned[sec.Spec.Owner.Name], "secret/"+string(sec.Name))
 		}
 	}

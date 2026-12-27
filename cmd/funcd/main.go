@@ -67,6 +67,7 @@ import (
 	"github.com/pyvvo/funcd/internal/runtime/process"
 	"github.com/pyvvo/funcd/internal/safemode"
 	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	badgerstore "github.com/pyvvo/funcd/internal/store/badger"
 	"github.com/pyvvo/funcd/internal/store/memory"
@@ -389,7 +390,11 @@ func buildOptions(ctx context.Context, cfg config.Config, root *slog.Logger, hel
 		return nil, noopClose, nil, "", err
 	}
 	opened = append(opened, closerFunc(closeMirror))
-	kvDeps := kvBackupDeps{target: target, held: held}
+	secretsKey, err := envelope.ReadSecretsKey(cfg)
+	if err != nil {
+		return nil, noopClose, nil, "", err
+	}
+	kvDeps := kvBackupDeps{target: target, held: held, secretsKey: secretsKey}
 	if backups != nil {
 		kvDeps.record = backups.Recorder("kv")
 	}
@@ -414,6 +419,7 @@ func buildOptions(ctx context.Context, cfg config.Config, root *slog.Logger, hel
 		funcd.WithStore(st),
 		funcd.WithKVStore(kvDriver),
 		funcd.WithKVStoreQuota(cfg.Kvstore.MaxStoresPerNamespace),
+		funcd.WithSecretStores(secretStoreMode(cfg, secretsKey, root)),
 		funcd.WithSQLDatabaseQuota(cfg.SQL.MaxDatabasesPerNamespace),
 		funcd.WithAddonRegistries(cfg.Addons.Registries...),
 		funcd.WithImageOverrides(slices.Sorted(maps.Keys(cfg.Runtime.Containerd.ImageOverride))...),
@@ -724,9 +730,52 @@ func parseLevel(level string) slog.Level {
 // shares (ADR-0209 Decision 1; nil without backup.target), the hold (ADR-0206; nil ⇒ never held) and the runner's
 // Recorder("kv") (ADR-0205; nil ⇒ log only).
 type kvBackupDeps struct {
-	target backup.Target
-	held   *hold.Hold
-	record func(start time.Time, err error)
+	target     backup.Target
+	held       *hold.Hold
+	record     func(start time.Time, err error)
+	secretsKey []byte // secrets.encryptionKeyFile's, which seals the values of Secrets of type Store; nil without one
+}
+
+// secretStoreMode is how the server keeps the values of Secrets of type Store (ADR-0379 Decision 5), with key where it
+// seals them, and warns when they stay in plaintext on disk.
+func secretStoreMode(cfg config.Config, key []byte, log *slog.Logger) (secretsvc.Mode, []byte) {
+	switch {
+	case cfg.Storage.Mode == "memory":
+		return secretsvc.ModeMemory, nil
+	case cfg.Kvstore.Engine != "badger":
+		return secretsvc.ModeKVInMemory, nil
+	case key != nil:
+		return secretsvc.ModeSealed, key
+	case cfg.Secrets.AllowUnencryptedStores:
+		log.Warn("funcd: secrets.allowUnencryptedStores with no secrets.encryptionKeyFile — the values of Secrets of type Store are NOT encrypted")
+		return secretsvc.ModePlain, nil
+	}
+	return secretsvc.ModeNoKey, nil
+}
+
+// refusePlainStores refuses an unsealed KV backup on a server with no Secrets key while the KV data holds the values of
+// Secrets of type Store: they are in plaintext, as an earlier secrets.allowUnencryptedStores left them, and the backup
+// would carry them so (ADR-0379 Decision 5). A server that allows them now is refused by its configuration alone.
+func refusePlainStores(ctx context.Context, cfg config.Config, kv kvstore.KV) error {
+	const op = "buildKVStore"
+	if !cfg.Kvstore.Backup.Enabled || cfg.Secrets.EncryptionKeyFile != "" {
+		return nil
+	}
+	if kb, err := cfg.ResolveKVBackup(); err != nil || !kb.None {
+		return err
+	}
+	for _, root := range []string{secretsvc.Stores.Root, secretsvc.Stores.Quarantine} {
+		keys, err := kv.List(ctx, root)
+		if err != nil {
+			return fault.Wrapf(err, fault.KindOf(err), op, "look for the values of Secrets of type Store")
+		}
+		if len(keys) > 0 {
+			return fault.Invalidf(op, "%sencryption.none is true, secrets.encryptionKeyFile is not set and the KV data holds the values of "+
+				"Secrets of type Store in plaintext, which a KV backup would carry; set secrets.encryptionKeyFile or %sencryption.recipients",
+				cfg.KVEncryptionKeyPrefix(), cfg.KVEncryptionKeyPrefix())
+		}
+	}
+	return nil
 }
 
 // buildKVStore selects the function-facing KV driver (ADR-0066/0069): in-memory by default (ephemeral),
@@ -763,6 +812,12 @@ func buildKVStore(ctx context.Context, cfg config.Config, theBus bus.Bus, logger
 
 	kv, seams, err := kvbadger.OpenWithSeamsFor(dir, bucket, bcfg, sink, ccfg)
 	if err != nil {
+		return nil, noop, noopClose, errors.Join(err, closeBackup())
+	}
+	if err := refusePlainStores(ctx, cfg, kv); err != nil {
+		if c, ok := kv.(io.Closer); ok {
+			err = errors.Join(err, c.Close())
+		}
 		return nil, noop, noopClose, errors.Join(err, closeBackup())
 	}
 	var started atomic.Bool
@@ -821,7 +876,7 @@ func checkKVStoreConfig(cfg config.Config, logger *slog.Logger) (memory bool, er
 
 // kvBackup wires the KV export (ADR-0209 Decision 1): config.ResolveKVBackup's groups, its own bucket on the
 // resolved target, fenced by the platform Target when inherited and by its own backup.Open (KeyPrefix
-// kvstore.backup.) otherwise, the sealer of its encryption group (no Secret: NoSecrets), the hold, Recorder("kv"), the
+// kvstore.backup.) otherwise, the sealer of its encryption group, the hold, Recorder("kv"), the
 // intervals (ADR-0067, ADR-0195), and the kv/ lifecycle rules in the log. Disabled ⇒ no bucket. closer closes the
 // bucket and an own fence.
 func kvBackup(ctx context.Context, cfg config.Config, logger *slog.Logger, deps kvBackupDeps) (
@@ -883,8 +938,10 @@ func kvBackup(ctx context.Context, cfg config.Config, logger *slog.Logger, deps 
 		return nil, kvbadger.BackupConfig{}, noopClose, fault.Wrapf(err, fault.Invalid, op, "%s: open it for the KV backup", key)
 	}
 	closers = append(closers, b)
-	sealer, err := envelope.New(envelope.Config{Recipients: resolved.Recipients, None: resolved.None, NoSecrets: true,
-		KeyPrefix: cfg.KVEncryptionKeyPrefix(), Logger: logger})
+	// the KV data holds Secret values once a Store may take them (ADR-0379 Decision 5)
+	noSecrets := deps.secretsKey == nil && !cfg.Secrets.AllowUnencryptedStores
+	sealer, err := envelope.New(envelope.Config{Recipients: resolved.Recipients, None: resolved.None, NoSecrets: noSecrets,
+		SecretsKey: deps.secretsKey, KeyPrefix: cfg.KVEncryptionKeyPrefix(), Logger: logger})
 	if err != nil {
 		return nil, kvbadger.BackupConfig{}, noopClose, err
 	}

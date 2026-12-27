@@ -146,7 +146,8 @@ A Workflow declares its stores at the root of its spec, under [`spec.kv`](spec.m
 [`spec.buckets`](spec.md#workflowspecbuckets), [`spec.sql`](spec.md#workflowspecsql),
 [`spec.lakes`](spec.md#workflowspeclakes), [`spec.configMaps`](spec.md#workflowspecconfigmaps) and
 [`spec.secrets`](spec.md#workflowspecsecrets): a `name` defines a store, whose `owner` names a step that can write it,
-and a `ref` declares an existing one. A step reaches a store only through its
+and a `ref` declares an existing one. In `spec.secrets`, `type: Store` defines a store, and an entry without it declares
+an existing Secret. A step reaches a store only through its
 [`function.bindings`](spec.md#workflowspecstepsfunctionbindings), which allow reading; a `ref` step keeps its
 Function's own bindings.
 

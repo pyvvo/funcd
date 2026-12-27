@@ -277,6 +277,9 @@ func TestEveryReclaimHasHoldEvidence(t *testing.T) {
 		"kv": {seed: func(t *testing.T, p *Platform) {
 			require.NoError(t, p.cfg.kvStore.Put(ctx, "default/gone/t/1", []byte("x")))
 		}, listed: func(e hold.Evidence) []string { return e.Orphans }, want: "default/gone/"},
+		"secrets": {seed: func(t *testing.T, p *Platform) {
+			require.NoError(t, p.secrets.entries.Put(ctx, "default", "gone", "a", []byte("x")))
+		}, listed: func(e hold.Evidence) []string { return e.SecretOrphans }, want: "default/gone"},
 		"blob": {seed: func(t *testing.T, p *Platform) {
 			require.NoError(t, p.cfg.blob.Put(ctx, bucketPrefix("default", "gone")+"x", []byte("x"), blob.PutOptions{}))
 		}, listed: func(e hold.Evidence) []string { return e.BucketOrphans }, want: "default/gone"},

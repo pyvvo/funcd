@@ -46,7 +46,7 @@ func TestKVStores_CarryEachKeysExpiry(t *testing.T) {
 	open := func(ctx context.Context, f backup.StoreFile) func() (snapshot.Record, error) {
 		return Records(ctx, target, path, f, nil)
 	}
-	d := kvDestination{load: dst.(KVLoader), prefix: "orders/copy/"}
+	d := kvDestination{load: dst.(KVLoader), prefix: "orders/copy/", values: asStored{}}
 	require.NoError(t, d.Load(ctx, mf, open))
 	keys, err := dst.List(ctx, "orders/copy/")
 	require.NoError(t, err)

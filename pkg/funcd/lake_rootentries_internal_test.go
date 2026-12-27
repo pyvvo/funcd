@@ -18,6 +18,7 @@ import (
 	"github.com/pyvvo/funcd/internal/ownedstore"
 	"github.com/pyvvo/funcd/internal/provider"
 	"github.com/pyvvo/funcd/internal/runtime"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/pkg/sdk"
 )
 
@@ -231,4 +232,48 @@ func TestScenarioNestedLakeHasNoRoot(t *testing.T) {
 	app.Spec.Lakes = fn.Spec.Lakes
 	require.ErrorContains(t, r.apply(t, app),
 		"spec.lakes[0].buckets: a lake nested in an App declares nothing at its root; declare it at the App's root")
+}
+
+// ADR-0379 Decision 11: a restart leaves no engine, so a Lake that was Ready waits, BindingResolveFailed, while its Store
+// cannot be read, and its engine starts with the Store's value once it can.
+func TestLakeWaitsForItsStoreAfterARestart(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(srv.Close)
+	w := newQWorld(t, fileStore(t))
+	start := func(opts ...Option) (*qRun, *envEngine) {
+		engine := &envEngine{addr: strings.TrimPrefix(srv.URL, "http://")}
+		return w.start(t, append(opts, WithRuntime(&recordingRuntime{insts: map[runtime.InstanceID]runtime.Instance{}}),
+			WithLakeProviderRuntime(engine), WithPacing(asleepPacing(50*time.Millisecond)))...), engine
+	}
+	wait := func(r *qRun, phase v1.Phase, reason string) {
+		require.Eventually(t, func() bool {
+			obj, err := r.admin.Get(r.ctx, v1.KindLake, "default", "lake")
+			require.NoError(t, err)
+			ready, _ := obj.(*v1.Lake).Status.Conditions.Get("Ready")
+			return obj.(*v1.Lake).Status.Phase == phase && ready.Reason == reason
+		}, 10*time.Second, 10*time.Millisecond, "%s %s", phase, reason)
+	}
+
+	r, engine := start()
+	r.apply(t, &v1.Secret{TypeMeta: v1.TypeMeta{APIVersion: v1.KindSecret.GVK().APIVersion(), Kind: v1.KindSecret},
+		ObjectMeta: v1.ObjectMeta{Name: "oauth", Namespace: "default", ResourceGroup: "rg1"}, Spec: v1.SecretSpec{Type: v1.SecretTypeStore}})
+	require.NoError(t, r.p.secrets.entries.Put(r.ctx, "default", "oauth", "QUACK_TOKEN", []byte("t1")))
+	r.apply(t, lakeOn("lakehouse", func(s *v1.LakeSpec) {
+		ownLakehouse(s)
+		s.SecretDeclarations = []v1.SecretDeclaration{{Name: "oauth", Keys: []string{"QUACK_TOKEN"}}}
+		s.Bindings.Secret = []v1.ObjectName{"oauth"}
+	}))
+	wait(r, v1.PhaseReady, "")
+	require.Equal(t, "t1", engine.lastEnv()["QUACK_TOKEN"])
+	r.stop()
+
+	r, engine = start(WithSecretStores(secretsvc.ModeNoKey, nil))
+	wait(r, v1.PhasePending, "BindingResolveFailed")
+	require.Empty(t, engine.lastEnv(), "no engine starts without the Store")
+	r.stop()
+
+	r, engine = start()
+	wait(r, v1.PhaseReady, "")
+	require.Equal(t, "t1", engine.lastEnv()["QUACK_TOKEN"])
 }

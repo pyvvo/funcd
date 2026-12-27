@@ -89,8 +89,8 @@ Identity only through the S3 gateway or a Lake's gateway.
 - `Blob Data Reader` allows `s3::read`, and `Blob Data Writer` adds `s3::write`: an Identity uses them through the S3
   gateway, and a Function through it or `ctx.blob` ([Bucket](../../services/bucket/index.md#access)).
 - `KV Data Writer`, `SQL Data Writer` and `Secret Data Writer` let a Function write a bound
-  [KV](../../services/kv/index.md#access) table, [SQL](../../services/sql/index.md#access) database or
-  [Secret](../../services/secrets/index.md#let-another-function-write-a-secret) that it does not own.
+  [KV](../../services/kv/index.md#access) table, [SQL](../../services/sql/index.md#access) database or Secret of type
+  [Store](../../services/secrets/index.md#let-another-function-write-a-store) that it does not own.
 - `Lake Query Reader` and `Lake Contributor` allow `lake::query` through a Lake's gateway.
 - `Reader` allows `s3::read` and `kv::read`, and `Contributor` and `Owner` also the writes.
 - `KV Data Reader`, `SQL Data Reader`, `Secret Data Reader` and `Function Invoker` add nothing to a Function's own

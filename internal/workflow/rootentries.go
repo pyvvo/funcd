@@ -12,7 +12,7 @@ import (
 	"github.com/pyvvo/funcd/internal/store"
 )
 
-// ownerFor maps a Workflow database's owner to the workload it names (ADR-0351 Decision 3): a Lake owner is a lake the
+// ownerFor maps the owner of a Workflow's database or Store to the workload it names (ADR-0351 Decision 3): a Lake owner is a lake the
 // Workflow declares, kept as is, and a Function owner a step, mapped to the Function funcd creates for it.
 func ownerFor(wf *v1.Workflow, owner v1.WorkloadRef) v1.WorkloadRef {
 	if owner.Kind != v1.KindFunction {
@@ -29,7 +29,7 @@ type rootObject struct {
 	deletion v1.DeletionPolicy
 }
 
-// rootObjects are the databases, lakes and ConfigMaps wf defines by name. A database's owner is mapped by ownerFor;
+// rootObjects are the databases, Stores, lakes and ConfigMaps wf defines by name. A database's and a Store's owner is mapped by ownerFor;
 // a lake and a ConfigMap go with the Workflow (ADR-0213 Decision 2), a ConfigMap stored as v1.AppConfigMapName.
 func rootObjects(wf *v1.Workflow) []rootObject {
 	meta := func(name v1.ObjectName) v1.ObjectMeta {
@@ -44,6 +44,14 @@ func rootObjects(wf *v1.Workflow) []rootObject {
 			spec.Owner = ownerFor(wf, spec.Owner)
 			out = append(out, rootObject{fmt.Sprintf("spec.sql[%d]", i),
 				&v1.SQLDatabase{TypeMeta: tm(v1.KindSQLDatabase), ObjectMeta: meta(e.Name), Spec: spec}, e.Deletion})
+		}
+	}
+	for i, d := range s.SecretDeclarations {
+		if d.Defines() {
+			spec := d.StoreSpec()
+			spec.Owner = ownerFor(wf, spec.Owner)
+			out = append(out, rootObject{fmt.Sprintf("spec.secrets[%d]", i),
+				&v1.Secret{TypeMeta: tm(v1.KindSecret), ObjectMeta: meta(d.Name), Spec: spec}, d.Deletion})
 		}
 	}
 	for i, e := range s.Lakes {
@@ -85,7 +93,7 @@ func storedConfig(wf *v1.Workflow, config []v1.ObjectName) []v1.ObjectName {
 // (ADR-0250 Decisions 3 and 5). A declared Secret that is missing or lacks a key stops wf, with no write and no value
 // in the status; so does an object of that name without wf's marker (StoreNotOwned).
 func (m *Materializer) checkRoot(ctx context.Context, wf *v1.Workflow) error {
-	gap, err := ownedstore.CheckSecrets(ctx, m.store, wf.Namespace, wf.Spec.SecretDeclarations)
+	gap, err := ownedstore.CheckSecrets(ctx, m.store, m.storeKeys, wf.Namespace, wf.Spec.SecretDeclarations)
 	if err != nil {
 		return err
 	}

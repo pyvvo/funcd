@@ -351,8 +351,8 @@ func TestScenarioDevAddonWorkerPlatform(t *testing.T) {
 	require.JSONEq(t, want, string(run.Status.Result))
 }
 
-// scenario: dev-addon-worker-bindings — given such a worker that binds a KVStore, owns a Secret and links to pricing,
-// its handler's ctx.kv, ctx.secret.put and ctx.invoke all reach funcd; a request on its listener with another token or
+// scenario: dev-addon-worker-bindings — given such a worker that binds a KVStore, defines a Store and links to pricing,
+// its handler's ctx.kv, ctx.secret and ctx.invoke all reach funcd; a request on its listener with another token or
 // none gets 403. That pricing never sees the token is the listener's (TestDevWorkerListenerChecksItsToken).
 func TestScenarioDevAddonWorkerBindings(t *testing.T) {
 	mustRunOnCI(t)
@@ -360,23 +360,22 @@ func TestScenarioDevAddonWorkerBindings(t *testing.T) {
 	sock := requireDocker(t)
 	d := newDockerEngine(t, sock)
 	image := workerImage(t, d)
-	const secret = "apiVersion: funcd.io/v1alpha1\nkind: Secret\nmetadata:\n  name: tokens\nspec:\n  owner:\n    kind: Function\n" +
-		"    name: bridge\n  data:\n    SEED: c2VlZA==\n"
 	const spec = "  kv:\n    - name: notes\n      tables:\n        - name: seen\n" +
 		"  bindings:\n    kv:\n      - alias: seen\n        store: notes\n        table: seen\n" +
 		"    secret:\n      - tokens\n    links:\n      - alias: pricing\n        target: pricing\n" +
-		"  secrets:\n    - name: tokens\n      keys:\n        - SEED\n"
+		"  secrets:\n    - name: tokens\n      type: Store\n"
 	const bridge = `export async function handle(ctx) {
   try {
     await ctx.kv.put('seen', 'k', 'v1');
     const kv = await ctx.kv.getText('seen', 'k');
-    await ctx.secret.put('tokens', 'WRITTEN', 'w1');
+    await ctx.secret.put('tokens', 'lea/s1', 'w1');
+    const token = await ctx.secret.get('tokens', 'lea/s1');
     const priced = await ctx.invoke('pricing', { data: { item: 7 } });
-    return { kv, priced };
+    return { kv, token, priced };
   } catch (e) { return { error: String((e && e.message) || e) }; }
 }
 `
-	dir := devProject(t, merge(map[string]string{"addon.yaml": denoAddon(image), "tokens.yaml": secret},
+	dir := devProject(t, merge(map[string]string{"addon.yaml": denoAddon(image)},
 		denoFunction("bridge", spec, bridge),
 		nodeFunction("pricing", "", "export function handle(ctx, event) { return { priced: event.data.item }; }\n")))
 	cfg := devConfig{cacheDir: t.TempDir()}
@@ -388,7 +387,7 @@ func TestScenarioDevAddonWorkerBindings(t *testing.T) {
 
 	resp, body := post(t, inst.gatewayURL+"/function/bridge", `{"data":{}}`)
 	require.Equal(t, http.StatusOK, resp.StatusCode, body)
-	require.JSONEq(t, `{"kv":"v1","priced":{"priced":7}}`, body, "the KV write and read, the Secret write and the link reach funcd")
+	require.JSONEq(t, `{"kv":"v1","token":"w1","priced":{"priced":7}}`, body, "the KV and the Store writes and reads and the link reach funcd")
 
 	workers := d.workers(key)
 	require.Len(t, workers, 1)

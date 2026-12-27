@@ -28,7 +28,7 @@ stateDiagram-v2
 
 One check, `quota.Checker`, answers every capped write: the floor, then the store's quota (ADR-0292, ADR-0296). Reads never ask. The
 count is the last measure plus the bytes settled and reserved since: a Bucket's or a prefix's listed sizes, a KVStore's keys and
-values, a SQLDatabase's pages in use. A store with no size is never measured; near a cap each refusal can cost a whole measure, one at
+values, a Store's as sealed, a SQLDatabase's pages in use. A store with no size is never measured; near a cap each refusal can cost a whole measure, one at
 a time (ADR-0292 Consequences). No status shows a store's usage (ADR-0292 Open questions). A Lake has no quota of its own: its prefix's
 caps its files, `lake.catalogMaxSize` its catalog ([Services](services.md)). A presigned PUT under a cap gets 403. The floor is off at
 `"0"` and in `storage.mode: memory`; a small disk needs a smaller setting (ADR-0296 Consequences).
@@ -38,7 +38,7 @@ In Time, a name with a dot is a config key and one without is fixed in the code.
 
 | Where | What happens | Time | You see | Status | Source |
 |---|---|---|---|---|---|
-| A write past `spec.quota` | Refused before it stores; reads and deletes go on. A Bucket, a prefix, a KVStore and a SQLDatabase each take `maxSize` or `maxBytes`; neither is no cap | none | 507 `<subject> holds <n> of its <limit> bytes (spec.quota): a write of <m> bytes would pass it`; S3 `QuotaExceeded` | decided | ADR-0292 Decisions 4 and 6, `TestScenarioBucketTotalRefused` |
+| A write past `spec.quota` | Refused before it stores; reads and deletes go on. A Bucket, a prefix, a KVStore, a Store and a SQLDatabase each take `maxSize` or `maxBytes`; neither is no cap | none | 507 `<subject> holds <n> of its <limit> bytes (spec.quota): a write of <m> bytes would pass it`; S3 `QuotaExceeded` | decided | ADR-0292 Decisions 4 and 6, `TestScenarioBucketTotalRefused` |
 | A capped store's first write since a start, or after it idled | Waits for a whole measure, since no count exists yet; while that fails, each write fails | `idleAfter` 10 min, `measureTimeout` 2 min | a slow write; 503 `read the quota of <subject>` | decided | ADR-0292 Decision 3, `TestFirstRefreshFailureIs503`, `TestIdleSubjectDropped` |
 | A write that does not fit | If bytes were stored or deleted since the last measure, it waits on one shared measure, the size it overwrites credited, and is refused only if still over. So a delete makes room at once | `measureTimeout` 2 min | a slow write; 503 `could not measure <subject>; retry` | decided | ADR-0292 Decision 4, `TestScenarioOverwriteNotRefused`, `TestDeleteMakesRoomAtOnce` |
 | A change from outside a store's writes: `spec.quota`, a Restore's load, the purger | Counts from the next refresh, though a Bucket's cap added or removed applies at its next write. A Restore can leave a store past its cap, and then only deletes run | `refreshInterval` 1 min | 507 while the old count holds | accepted | ADR-0292 Consequences, `TestNewlyCappedSubjectMeasuredFirst` |

@@ -89,15 +89,21 @@ func (c Config) resolveKVBackup() (KVBackup, *Finding) {
 }
 
 // checkKVBackup applies ADR-0209's kvstore.backup rows while the KV export is on outside memory mode:
-// ResolveKVBackup's refusals, the times, chunkBytes above 8 MiB, the retention ranges, and a rebaseline that reaches
-// the hourly term (Decision 5).
+// ResolveKVBackup's refusals, an unsealed export of a server that keeps Secret values in plaintext (ADR-0379), the times,
+// chunkBytes above 8 MiB, the retention ranges, and a rebaseline that reaches the hourly term (Decision 5).
 func (c Config) checkKVBackup(f *findings) {
 	k := c.Kvstore.Backup
 	if !k.Enabled || c.Storage.Mode == "memory" {
 		return
 	}
-	if _, refusal := c.resolveKVBackup(); refusal != nil {
+	kb, refusal := c.resolveKVBackup()
+	switch {
+	case refusal != nil:
 		f.errs = append(f.errs, *refusal)
+	case kb.None && c.Secrets.EncryptionKeyFile == "" && c.Secrets.AllowUnencryptedStores: // ADR-0379 Decision 5
+		key := c.KVEncryptionKeyPrefix() + "encryption.none"
+		f.refuse(key, "%s is true, secrets.encryptionKeyFile is not set and secrets.allowUnencryptedStores is true: a KV backup would "+
+			"carry the values of Secrets of type Store in plaintext; set secrets.encryptionKeyFile or %sencryption.recipients", key, c.KVEncryptionKeyPrefix())
 	}
 	var interval, rebaseline, retry time.Duration
 	rebaselineOK := true

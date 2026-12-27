@@ -19,19 +19,16 @@ import (
 	"github.com/pyvvo/funcd/internal/testkit/langmod"
 )
 
-// writeHandler runs the op a call posts: a put or a del of a key of a bound Secret, or a get; a refusal is an answer.
+// writeHandler runs the op a call posts: a put, a del or a get of a key of a bound Secret; a refusal is an answer.
 const writeHandler = `export async function handle(ctx, event) {
   const d = (event && event.data) || {};
   try {
     if (d.op === 'put') { await ctx.secret.put(d.binding, d.key, d.value); return { ok: true }; }
     if (d.op === 'del') { await ctx.secret.del(d.binding, d.key); return { ok: true }; }
-    return { ok: true, key: (await ctx.secret.get(d.key)) ?? null };
+    return { ok: true, key: (await ctx.secret.get(d.binding, d.key)) ?? null };
   } catch (e) { return { error: String((e && e.message) || e) }; }
 }
 `
-
-// oauthDecl is Secret oauth as its Functions declare it: they read STAY, and write TOKEN.
-var oauthDecl = v1.SecretDeclaration{Name: "oauth", Keys: []string{"STAY"}}
 
 type writeReply struct {
 	OK    bool    `json:"ok"`
@@ -48,17 +45,22 @@ func op(verb, binding, key, value string) string {
 func wrote(w writeReply) bool        { return w.OK }
 func refusedWrite(w writeReply) bool { return w.Error != nil && strings.Contains(*w.Error, "403") }
 
-// applyOAuth applies Secret oauth, owned by Function owner, or by no one when owner is "", holding data.
-func (r *secretRig) applyOAuth(t *testing.T, owner v1.ObjectName, data map[string][]byte) {
+// applyOAuth applies Store oauth, owned by Function owner, or by no one when owner is "".
+func (r *secretRig) applyOAuth(t *testing.T, owner v1.ObjectName) {
 	t.Helper()
 	obj, _ := v1.NewObject(v1.KindSecret)
 	s := obj.(*v1.Secret)
-	s.Name, s.Namespace, s.ResourceGroup = "oauth", "default", "rg1"
-	s.Spec.Data = data
+	s.Name, s.Namespace, s.ResourceGroup, s.Spec.Type = "oauth", "default", "rg1", v1.SecretTypeStore
 	if owner != "" {
 		s.Spec.Owner = v1.FunctionOwner(owner)
 	}
 	r.apply(t, s)
+}
+
+// seed writes value under key of oauth in a workload's place.
+func (r *secretRig) seed(t *testing.T, key, value string) {
+	t.Helper()
+	require.NoError(t, r.p.secrets.entries.Put(context.Background(), "default", "oauth", key, []byte(value)))
 }
 
 // writerFn applies Function name running writeHandler and binding oauth: solo, or in pool worker shared.
@@ -77,7 +79,7 @@ func (r *secretRig) writerFn(t *testing.T, name v1.ObjectName, pooled bool) {
 		fn.Spec.Scaling = v1.Scaling{MinReplicas: 1}
 	}
 	fn.Spec.Bindings.Secret = []v1.ObjectName{"oauth"}
-	fn.Spec.SecretDeclarations = []v1.SecretDeclaration{oauthDecl}
+	fn.Spec.SecretDeclarations = []v1.SecretDeclaration{{Name: "oauth"}}
 	r.apply(t, fn)
 }
 
@@ -101,11 +103,12 @@ func (r *secretRig) waitWrite(t *testing.T, name v1.ObjectName, body string, ok 
 	return last
 }
 
-func (r *secretRig) secretData(t *testing.T, name v1.ObjectName) map[string][]byte {
+// entry is key's value in oauth, "" when it holds none.
+func (r *secretRig) entry(t *testing.T, key string) string {
 	t.Helper()
-	obj, err := r.p.cfg.store.Get(context.Background(), v1.KindSecret.GVK(), "default", name)
+	v, _, err := r.p.secrets.entries.Get(context.Background(), "default", "oauth", key)
 	require.NoError(t, err)
-	return obj.(*v1.Secret).Spec.Data
+	return string(v)
 }
 
 func (r *secretRig) grant(t *testing.T, name, principal v1.ObjectName, role string, scope v1.ScopeRef) {
@@ -125,27 +128,30 @@ func (r *secretRig) pool(t *testing.T, name v1.ObjectName) string {
 	return obj.(*v1.Function).Status.Pool
 }
 
-// writers applies oauth (STAY s, TOKEN t1) owned by refresher, and the solo Functions refresher and api that bind it.
+// writers applies Store oauth, owned by refresher and holding TOKEN t1, and the solo Functions refresher and api that
+// bind it.
 func (r *secretRig) writers(t *testing.T) {
 	t.Helper()
-	r.applyOAuth(t, "refresher", map[string][]byte{"STAY": []byte("s"), "TOKEN": []byte("t1")})
+	r.applyOAuth(t, "refresher")
+	r.seed(t, "TOKEN", "t1")
 	r.writerFn(t, "refresher", false)
 	r.writerFn(t, "api", false)
 	r.waitStatus(t, "refresher", isReady)
 	r.waitStatus(t, "api", isReady)
 }
 
-// scenario: secret-owner-writes — the owner writes a key of the Secret it binds, and api, which binds it too, reads the
-// value at its next read; the owner's del removes it (ADR-0327 Decisions 4 and 7, ADR-0328).
+// scenario: secret-owner-writes — the owner writes a key of the Store it binds, and api, which binds it too, reads the
+// value at its next read; the owner's del removes that key alone (ADR-0327 Decision 4, ADR-0328).
 func TestScenarioSecretOwnerWrites(t *testing.T) {
 	t.Parallel()
 	r, _ := newPolicyRig(t)
 	r.writers(t)
+	r.seed(t, "STAY", "s")
 	require.True(t, r.writeCall(t, "refresher", op("put", "oauth", "TOKEN", "t2")).OK)
-	require.Equal(t, "t2", *r.writeCall(t, "api", op("get", "", "TOKEN", "")).Key)
+	require.Equal(t, "t2", *r.writeCall(t, "api", op("get", "oauth", "TOKEN", "")).Key)
 	require.True(t, r.writeCall(t, "refresher", op("del", "oauth", "TOKEN", "")).OK)
-	require.Nil(t, r.writeCall(t, "api", op("get", "", "TOKEN", "")).Key)
-	require.Equal(t, "s", *r.writeCall(t, "api", op("get", "", "STAY", "")).Key, "the other key stays")
+	require.Nil(t, r.writeCall(t, "api", op("get", "oauth", "TOKEN", "")).Key)
+	require.Equal(t, "s", *r.writeCall(t, "api", op("get", "oauth", "STAY", "")).Key, "the other key stays")
 }
 
 // scenario: secret-write-refused — a Function that is no writer, a Secret the caller does not bind and a Policy forbid
@@ -163,7 +169,7 @@ func TestScenarioSecretWriteRefused(t *testing.T) {
 		`forbid(principal == Function::"default/refresher", action == Action::"secret::write", resource == Secret::"default/oauth");`)
 	got = r.waitWrite(t, "refresher", op("put", "oauth", "TOKEN", "x"), refusedWrite)
 	require.Contains(t, *got.Error, "forbidden by policy default/no-writes-for-refresher")
-	require.Equal(t, "t1", string(r.secretData(t, "oauth")["TOKEN"]), "oauth is unchanged")
+	require.Equal(t, "t1", r.entry(t, "TOKEN"), "oauth is unchanged")
 }
 
 // scenario: secret-writer-role — Secret Data Writer on oauth, or on the namespace, lets api write; with the grant gone it
@@ -179,25 +185,13 @@ func TestScenarioSecretWriterRole(t *testing.T) {
 	} {
 		r.grant(t, name, "api", "Secret Data Writer", scope)
 		r.waitWrite(t, "api", op("put", "oauth", "TOKEN", string(name)), wrote)
-		require.Equal(t, string(name), string(r.secretData(t, "oauth")["TOKEN"]))
+		require.Equal(t, string(name), r.entry(t, "TOKEN"))
 		r.del(t, v1.KindRolesAssignment, name)
 		r.waitWrite(t, "api", op("put", "oauth", "TOKEN", "x"), refusedWrite)
 	}
 	r.grant(t, "api-reads-all", "api", "Secret Data Reader", v1.ScopeRef{Kind: v1.ScopeKindNamespace})
 	require.True(t, refusedWrite(r.writeCall(t, "api", op("put", "oauth", "TOKEN", "x"))), "the reader writes nothing")
-	require.Nil(t, r.writeCall(t, "api", op("get", "", "STRIPE_KEY", "")).Key, "nor reads a Secret api does not bind")
-}
-
-// scenario: secret-apply-replaces-written-keys — a person's apply replaces the data, the key the owner wrote included
-// (ADR-0327 Decision 7).
-func TestScenarioSecretApplyReplacesWrittenKeys(t *testing.T) {
-	t.Parallel()
-	r, _ := newPolicyRig(t)
-	r.writers(t)
-	require.True(t, r.writeCall(t, "refresher", op("put", "oauth", "TOKEN", "t2")).OK)
-	r.applyOAuth(t, "refresher", map[string][]byte{"STAY": []byte("s2")})
-	require.Equal(t, map[string][]byte{"STAY": []byte("s2")}, r.secretData(t, "oauth"))
-	require.Nil(t, r.writeCall(t, "api", op("get", "", "TOKEN", "")).Key)
+	require.True(t, refusedWrite(r.writeCall(t, "api", op("get", "api-keys", "STRIPE_KEY", ""))), "nor reads a Secret api does not bind")
 }
 
 // scenario: secret-owner-splits-the-pool — two pooled Functions that bind oauth share a pool worker until a person names
@@ -208,20 +202,46 @@ func TestScenarioSecretOwnerSplitsThePool(t *testing.T) {
 	node, err := exec.LookPath("node")
 	require.NoError(t, err)
 	r, _ := newPolicyRig(t, WithPoolShim(node, langmod.PoolShim(t)))
-	r.applyOAuth(t, "", map[string][]byte{"STAY": []byte("s")})
+	r.applyOAuth(t, "")
+	r.seed(t, "TOKEN", "t1")
 	r.writerFn(t, "refresher", true)
 	r.writerFn(t, "api", true)
 	for _, n := range []v1.ObjectName{"refresher", "api"} {
-		r.waitWrite(t, n, op("get", "", "STAY", ""), func(w writeReply) bool { return w.Key != nil && *w.Key == "s" })
+		r.waitWrite(t, n, op("get", "oauth", "TOKEN", ""), func(w writeReply) bool { return w.Key != nil && *w.Key == "t1" })
 	}
 	require.NotEmpty(t, r.pool(t, "refresher"))
 	require.Equal(t, r.pool(t, "refresher"), r.pool(t, "api"), "the same access shares a pool")
 
-	r.applyOAuth(t, "refresher", map[string][]byte{"STAY": []byte("s")})
+	r.applyOAuth(t, "refresher")
 	require.Eventually(t, func() bool {
 		a, b := r.pool(t, "refresher"), r.pool(t, "api")
 		return a != "" && b != "" && a != b
 	}, policyWait, policyTick, "the owner leaves the shared pool")
 	r.waitWrite(t, "refresher", op("put", "oauth", "TOKEN", "t2"), wrote)
 	require.True(t, refusedWrite(r.writeCall(t, "api", op("put", "oauth", "TOKEN", "x"))), "api is no writer")
+	require.Equal(t, "t2", *r.writeCall(t, "api", op("get", "oauth", "TOKEN", "")).Key, "api reads the owner's write")
+}
+
+// ADR-0379 Decision 11: a Lake's engine takes from a bound Store the keys named like an environment variable, and a
+// value a workload writes there reaches it at a later pass, which replaces the engine, though no event tells of it.
+func TestLakeEngineReadsItsStore(t *testing.T) {
+	t.Parallel()
+	r, _ := newPolicyRig(t)
+	r.applyOAuth(t, "")
+	r.seed(t, "QUACK_TOKEN", "t1")
+	r.seed(t, "lea/drive/s42", "t0")
+	require.NoError(t, (&lakeRig{p: r.p, c: r.c}).apply(t, lakeOn("lakehouse", func(s *v1.LakeSpec) {
+		ownLakehouse(s)
+		s.SecretDeclarations = []v1.SecretDeclaration{{Name: "oauth", Keys: []string{"QUACK_TOKEN"}}}
+		s.Bindings.Secret = []v1.ObjectName{"oauth"}
+	})))
+	has := func(value string) func() bool {
+		return func() bool { return r.engine.lastEnv()["QUACK_TOKEN"] == value }
+	}
+	require.Eventually(t, has("t1"), policyWait, policyTick, "the engine starts with the Store's key")
+	for k, v := range r.engine.lastEnv() {
+		require.NotEqual(t, "t0", v, "%s: a key that is no environment name stays out", k)
+	}
+	r.seed(t, "QUACK_TOKEN", "t2")
+	require.Eventually(t, has("t2"), policyWait, policyTick, "the engine is replaced for the new value")
 }

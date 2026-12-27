@@ -37,7 +37,7 @@ func (s *writeCounter) Delete(ctx context.Context, gvk v1.GroupVersionKind, ns v
 func (h *harness) plan(a *v1.App) v1.AppPlan {
 	h.t.Helper()
 	st := &writeCounter{Store: h.st}
-	got, err := app.NewPlanner(st).PlanApp(h.ctx, a)
+	got, err := app.NewPlanner(st, h.keys).PlanApp(h.ctx, a)
 	require.NoError(h.t, err)
 	require.Zero(h.t, st.writes.Load(), "the planner writes nothing")
 	return got

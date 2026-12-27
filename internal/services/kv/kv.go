@@ -129,7 +129,7 @@ func (f *Facade) Get(ctx context.Context, ns v1.NamespaceName, fn v1.WorkloadRef
 	if err != nil {
 		return nil, false, err
 	}
-	if err := checkKeyLimit("services.kv.get", key); err != nil {
+	if err := CheckKeyLimit("services.kv.get", key); err != nil {
 		return nil, false, err
 	}
 	return f.kv.Get(ctx, tableKey(ns, b, key))
@@ -168,30 +168,41 @@ func (f *Facade) put(ctx context.Context, ns v1.NamespaceName, fn v1.WorkloadRef
 	if err != nil {
 		return err
 	}
-	if int64(len(value)) > b.MaxValueBytes {
-		return kvstore.ErrValueOverCap.Errorf("services.kv.put", "value (%d bytes) exceeds the store cap (%d bytes)", len(value), b.MaxValueBytes)
-	}
-	if len(key) > b.MaxKeyBytes {
-		return kvstore.ErrKeyOverCap.Errorf("services.kv.put", "key (%d bytes) exceeds the store cap (%d bytes)", len(key), b.MaxKeyBytes)
+	if err := CheckCaps("services.kv.put", key, len(value), b.MaxKeyBytes, b.MaxValueBytes); err != nil {
+		return err
 	}
 	k := tableKey(ns, b, key)
-	settle, err := f.quota.Admit(ctx, quota.Request{
-		Subject: quota.Subject{Kind: v1.KindKVStore, Namespace: ns, Name: b.Store},
-		Bytes:   int64(len(k) + len(value)),
-		Replaces: func(ctx context.Context) (int64, error) {
-			old, found, err := f.kv.Get(ctx, k)
-			if err != nil || !found {
-				return 0, err
-			}
-			return int64(len(k) + len(old)), nil
-		},
-	})
+	settle, err := AdmitPut(ctx, f.quota, f.kv, quota.Subject{Kind: v1.KindKVStore, Namespace: ns, Name: b.Store}, k, len(value))
 	if err != nil {
 		return err
 	}
 	wrote, err := store(k)
 	settle(err == nil && wrote)
 	return err
+}
+
+// CheckCaps refuses a value of size bytes, or a key, over its store's caps: a KVStore's, or a Store's (ADR-0379).
+func CheckCaps(op, key string, size, maxKeyBytes int, maxValueBytes int64) error {
+	if int64(size) > maxValueBytes {
+		return kvstore.ErrValueOverCap.Errorf(op, "value (%d bytes) exceeds the store cap (%d bytes)", size, maxValueBytes)
+	}
+	if len(key) > maxKeyBytes {
+		return kvstore.ErrKeyOverCap.Errorf(op, "key (%d bytes) exceeds the store cap (%d bytes)", len(key), maxKeyBytes)
+	}
+	return nil
+}
+
+// AdmitPut reserves a put of size bytes at record against sub's quota, which credits the value it replaces; the caller
+// settles it with whether the put was stored.
+func AdmitPut(ctx context.Context, chk quota.Checker, kv kvstore.KV, sub quota.Subject, record string, size int) (quota.Settle, error) {
+	return chk.Admit(ctx, quota.Request{Subject: sub, Bytes: int64(len(record) + size),
+		Replaces: func(ctx context.Context) (int64, error) {
+			old, found, err := kv.Get(ctx, record)
+			if err != nil || !found {
+				return 0, err
+			}
+			return int64(len(record) + len(old)), nil
+		}})
 }
 
 // Delete removes the alias's key. The PDP authorizes kv::write (owner-only via the built-in forbid).
@@ -220,7 +231,7 @@ func (f *Facade) delete(ctx context.Context, ns v1.NamespaceName, fn v1.Workload
 	if err != nil {
 		return err
 	}
-	if err := checkKeyLimit("services.kv.delete", key); err != nil {
+	if err := CheckKeyLimit("services.kv.delete", key); err != nil {
 		return err
 	}
 	settle, qerr := f.quota.Admit(ctx, quota.Request{Subject: quota.Subject{Kind: v1.KindKVStore, Namespace: ns, Name: b.Store}, Deletes: true})
@@ -241,7 +252,7 @@ func (f *Facade) GetEntry(ctx context.Context, ns v1.NamespaceName, fn v1.Worklo
 	if err != nil {
 		return kvstore.Entry{}, false, err
 	}
-	if err := checkKeyLimit("services.kv.get", key); err != nil {
+	if err := CheckKeyLimit("services.kv.get", key); err != nil {
 		return kvstore.Entry{}, false, err
 	}
 	return c.GetEntry(ctx, tableKey(ns, b, key))
@@ -256,9 +267,9 @@ func (f *Facade) conditional(op string) (kvstore.Conditional, error) {
 	return c, nil
 }
 
-// checkKeyLimit refuses a key no store can hold (ADR-0148). Get and Delete check this limit, not the
+// CheckKeyLimit refuses a key no store can hold (ADR-0148). Get and Delete check this limit, not the
 // store's maxKeyBytes, so lowering that cap never strands a stored key.
-func checkKeyLimit(op, key string) error {
+func CheckKeyLimit(op, key string) error {
 	if len(key) > v1.MaxKeyBytesLimit {
 		return kvstore.ErrKeyOverLimit.Errorf(op, "key (%d bytes) exceeds the largest storable key (%d bytes)", len(key), v1.MaxKeyBytesLimit)
 	}

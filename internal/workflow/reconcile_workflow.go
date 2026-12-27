@@ -195,11 +195,18 @@ type RuntimeResolver interface {
 // (the Deployment→ReplicaSet analogy, ADR-0094). It owns the ADR-0073 apply-order
 // cycle internally: Functions without kv → KVStores → patch Functions with kv.
 type Materializer struct {
-	store    store.Store
-	runtimes RuntimeResolver
-	log      *slog.Logger
+	store     store.Store
+	storeKeys ownedstore.StoreKeys // nil: no Store holds a key
+	runtimes  RuntimeResolver
+	log       *slog.Logger
 	// supervisionPeriod requeues a Workflow refused a child it does not own (ADR-0170 Decision 4).
 	supervisionPeriod time.Duration
+}
+
+// WithStoreKeys sets what reports the keys a Store holds, for the Secrets a Workflow declares (ADR-0379 Decision 11).
+func (m *Materializer) WithStoreKeys(k ownedstore.StoreKeys) *Materializer {
+	m.storeKeys = k
+	return m
 }
 
 // NewMaterializer builds the materializer. supervisionPeriod 0 ⇒ controller.SupervisionPeriod.

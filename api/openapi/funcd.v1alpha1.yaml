@@ -1367,25 +1367,40 @@ components:
                       items:
                         additionalProperties: false
                         properties:
+                          deletion:
+                            description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                            enum:
+                              - retain
+                              - delete
+                            type: string
                           description:
                             description: What the Secret is for, for the installer who provides it.
                             type: string
                           keys:
-                            description: "The keys read from the Secret: its data must hold each of them."
+                            description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                             items:
                               pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                               type: string
-                            minItems: 1
                             type: array
                           name:
-                            description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                            description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                             maxLength: 63
                             minLength: 1
                             pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                             type: string
+                          owner:
+                            $ref: "#/components/schemas/WorkloadRef"
+                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                          quota:
+                            $ref: "#/components/schemas/KVStoreQuota"
+                            description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                          type:
+                            description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                            enum:
+                              - Store
+                            type: string
                         required:
                           - name
-                          - keys
                         type: object
                       type:
                         - array
@@ -1439,25 +1454,40 @@ components:
                 items:
                   additionalProperties: false
                   properties:
+                    deletion:
+                      description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                      enum:
+                        - retain
+                        - delete
+                      type: string
                     description:
                       description: What the Secret is for, for the installer who provides it.
                       type: string
                     keys:
-                      description: "The keys read from the Secret: its data must hold each of them."
+                      description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                       items:
                         pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                         type: string
-                      minItems: 1
                       type: array
                     name:
-                      description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                      description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                       type: string
+                    owner:
+                      $ref: "#/components/schemas/WorkloadRef"
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                    quota:
+                      $ref: "#/components/schemas/KVStoreQuota"
+                      description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                    type:
+                      description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                      enum:
+                        - Store
+                      type: string
                   required:
                     - name
-                    - keys
                   type: object
                 type:
                   - array
@@ -1742,25 +1772,40 @@ components:
                       items:
                         additionalProperties: false
                         properties:
+                          deletion:
+                            description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                            enum:
+                              - retain
+                              - delete
+                            type: string
                           description:
                             description: What the Secret is for, for the installer who provides it.
                             type: string
                           keys:
-                            description: "The keys read from the Secret: its data must hold each of them."
+                            description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                             items:
                               pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                               type: string
-                            minItems: 1
                             type: array
                           name:
-                            description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                            description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                             maxLength: 63
                             minLength: 1
                             pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                             type: string
+                          owner:
+                            $ref: "#/components/schemas/WorkloadRef"
+                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                          quota:
+                            $ref: "#/components/schemas/KVStoreQuota"
+                            description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                          type:
+                            description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                            enum:
+                              - Store
+                            type: string
                         required:
                           - name
-                          - keys
                         type: object
                       type:
                         - array
@@ -1795,25 +1840,40 @@ components:
                 items:
                   additionalProperties: false
                   properties:
+                    deletion:
+                      description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                      enum:
+                        - retain
+                        - delete
+                      type: string
                     description:
                       description: What the Secret is for, for the installer who provides it.
                       type: string
                     keys:
-                      description: "The keys read from the Secret: its data must hold each of them."
+                      description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                       items:
                         pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                         type: string
-                      minItems: 1
                       type: array
                     name:
-                      description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                      description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                       type: string
+                    owner:
+                      $ref: "#/components/schemas/WorkloadRef"
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                    quota:
+                      $ref: "#/components/schemas/KVStoreQuota"
+                      description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                    type:
+                      description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                      enum:
+                        - Store
+                      type: string
                   required:
                     - name
-                    - keys
                   type: object
                 type:
                   - array
@@ -2004,25 +2064,40 @@ components:
                 items:
                   additionalProperties: false
                   properties:
+                    deletion:
+                      description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                      enum:
+                        - retain
+                        - delete
+                      type: string
                     description:
                       description: What the Secret is for, for the installer who provides it.
                       type: string
                     keys:
-                      description: "The keys read from the Secret: its data must hold each of them."
+                      description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                       items:
                         pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                         type: string
-                      minItems: 1
                       type: array
                     name:
-                      description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                      description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                       type: string
+                    owner:
+                      $ref: "#/components/schemas/WorkloadRef"
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                    quota:
+                      $ref: "#/components/schemas/KVStoreQuota"
+                      description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                    type:
+                      description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                      enum:
+                        - Store
+                      type: string
                   required:
                     - name
-                    - keys
                   type: object
                 type:
                   - array
@@ -2125,25 +2200,40 @@ components:
           items:
             additionalProperties: false
             properties:
+              deletion:
+                description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                enum:
+                  - retain
+                  - delete
+                type: string
               description:
                 description: What the Secret is for, for the installer who provides it.
                 type: string
               keys:
-                description: "The keys read from the Secret: its data must hold each of them."
+                description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                 items:
                   pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                   type: string
-                minItems: 1
                 type: array
               name:
-                description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                 maxLength: 63
                 minLength: 1
                 pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                 type: string
+              owner:
+                $ref: "#/components/schemas/WorkloadRef"
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+              quota:
+                $ref: "#/components/schemas/KVStoreQuota"
+                description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+              type:
+                description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                enum:
+                  - Store
+                type: string
             required:
               - name
-              - keys
             type: object
           type:
             - array
@@ -2503,25 +2593,40 @@ components:
                       items:
                         additionalProperties: false
                         properties:
+                          deletion:
+                            description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                            enum:
+                              - retain
+                              - delete
+                            type: string
                           description:
                             description: What the Secret is for, for the installer who provides it.
                             type: string
                           keys:
-                            description: "The keys read from the Secret: its data must hold each of them."
+                            description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                             items:
                               pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                               type: string
-                            minItems: 1
                             type: array
                           name:
-                            description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                            description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                             maxLength: 63
                             minLength: 1
                             pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                             type: string
+                          owner:
+                            $ref: "#/components/schemas/WorkloadRef"
+                            description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                          quota:
+                            $ref: "#/components/schemas/KVStoreQuota"
+                            description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                          type:
+                            description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                            enum:
+                              - Store
+                            type: string
                         required:
                           - name
-                          - keys
                         type: object
                       type:
                         - array
@@ -2556,25 +2661,40 @@ components:
                 items:
                   additionalProperties: false
                   properties:
+                    deletion:
+                      description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                      enum:
+                        - retain
+                        - delete
+                      type: string
                     description:
                       description: What the Secret is for, for the installer who provides it.
                       type: string
                     keys:
-                      description: "The keys read from the Secret: its data must hold each of them."
+                      description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                       items:
                         pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                         type: string
-                      minItems: 1
                       type: array
                     name:
-                      description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                      description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                       type: string
+                    owner:
+                      $ref: "#/components/schemas/WorkloadRef"
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                    quota:
+                      $ref: "#/components/schemas/KVStoreQuota"
+                      description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                    type:
+                      description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                      enum:
+                        - Store
+                      type: string
                   required:
                     - name
-                    - keys
                   type: object
                 type:
                   - array
@@ -2781,7 +2901,7 @@ components:
           format: int64
           type: integer
         kind:
-          description: "The member's kind: KVStore, Bucket, Lake, SQLDatabase, Function for a Function's local volume, or an add-on's kind for an add-on object."
+          description: "The member's kind: KVStore, Bucket, Lake, SQLDatabase, Secret for a Secret of type Store, Function for a Function's local volume, or an add-on's kind for an add-on object."
           type: string
         name:
           description: "The member's name: the store's, or for a volume, its Function's."
@@ -2916,7 +3036,7 @@ components:
             - array
             - "null"
         app:
-          description: "An App of the namespace: each Backup copies the stores of its kv, buckets, lakes and sql entries, ref entries included, and the local volumes of the Functions it declares. Set it alone, with no other scope field."
+          description: "An App of the namespace: each Backup copies the stores of its kv, buckets, lakes and sql entries, ref entries included, the Secrets of type Store that its secrets entries define or declare, and the local volumes of the Functions it declares. Set it alone, with no other scope field."
           maxLength: 63
           minLength: 1
           pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
@@ -2962,11 +3082,21 @@ components:
             - array
             - "null"
         resourceGroup:
-          description: "A resource group of the namespace: each Backup copies its KVStores, Buckets, Lakes and SQLDatabases, and its add-on objects whose Addon declares a snapshot, but not its Functions' local volumes. Set it alone, with no other scope field."
+          description: "A resource group of the namespace: each Backup copies its KVStores, Buckets, Lakes, SQLDatabases and Secrets of type Store, and its add-on objects whose Addon declares a snapshot, but not its Functions' local volumes. Set it alone, with no other scope field."
           maxLength: 63
           minLength: 1
           pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
           type: string
+        secrets:
+          description: "Secrets of type Store of the namespace to copy, by name, each once: the copy holds the values, encrypted to the schedule's recipients like every member. A Secret of type Opaque is copied by no schedule and fails the Backup with reason MemberNotFound."
+          items:
+            maxLength: 63
+            minLength: 1
+            pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+            type: string
+          type:
+            - array
+            - "null"
         volumes:
           description: Local volumes of the namespace's Functions to copy, each as <function>/<name>, both DNS-1123 labels, and listed once. A volume is read live, file by file, so its copy is not a single point in time.
           items:
@@ -3188,7 +3318,7 @@ components:
           minimum: 0
           type: integer
         maxSize:
-          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
+          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
           pattern: ^[0-9]{1,15}((Ki|Mi|Gi|Ti)B?)?$
           patternDescription: "a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB)"
           type: string
@@ -3685,6 +3815,13 @@ components:
           type: string
         report:
           description: "The report of funcd restore run, as it wrote restore.json: the generation that it loaded, the counts of its objects per kind, the WorkflowRuns that it paused and the JobRuns that it cancelled. Absent when no restore wrote one."
+        secretOrphans:
+          description: The Secrets of type Store that do not exist and whose keys funcd still holds, each as <namespace>/<name>.
+          items:
+            type: string
+          type:
+            - array
+            - "null"
         sqlOrphans:
           description: The SQL databases that do not exist and whose directory funcd still holds, each as <namespace>/<name>.
           items:
@@ -4186,25 +4323,40 @@ components:
                 items:
                   additionalProperties: false
                   properties:
+                    deletion:
+                      description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                      enum:
+                        - retain
+                        - delete
+                      type: string
                     description:
                       description: What the Secret is for, for the installer who provides it.
                       type: string
                     keys:
-                      description: "The keys read from the Secret: its data must hold each of them."
+                      description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                       items:
                         pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                         type: string
-                      minItems: 1
                       type: array
                     name:
-                      description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                      description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                       type: string
+                    owner:
+                      $ref: "#/components/schemas/WorkloadRef"
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                    quota:
+                      $ref: "#/components/schemas/KVStoreQuota"
+                      description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                    type:
+                      description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                      enum:
+                        - Store
+                      type: string
                   required:
                     - name
-                    - keys
                   type: object
                 type:
                   - array
@@ -4246,25 +4398,40 @@ components:
           items:
             additionalProperties: false
             properties:
+              deletion:
+                description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                enum:
+                  - retain
+                  - delete
+                type: string
               description:
                 description: What the Secret is for, for the installer who provides it.
                 type: string
               keys:
-                description: "The keys read from the Secret: its data must hold each of them."
+                description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                 items:
                   pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                   type: string
-                minItems: 1
                 type: array
               name:
-                description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                 maxLength: 63
                 minLength: 1
                 pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                 type: string
+              owner:
+                $ref: "#/components/schemas/WorkloadRef"
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+              quota:
+                $ref: "#/components/schemas/KVStoreQuota"
+                description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+              type:
+                description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                enum:
+                  - Store
+                type: string
             required:
               - name
-              - keys
             type: object
           type:
             - array
@@ -5016,25 +5183,40 @@ components:
                 items:
                   additionalProperties: false
                   properties:
+                    deletion:
+                      description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                      enum:
+                        - retain
+                        - delete
+                      type: string
                     description:
                       description: What the Secret is for, for the installer who provides it.
                       type: string
                     keys:
-                      description: "The keys read from the Secret: its data must hold each of them."
+                      description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                       items:
                         pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                         type: string
-                      minItems: 1
                       type: array
                     name:
-                      description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                      description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                       type: string
+                    owner:
+                      $ref: "#/components/schemas/WorkloadRef"
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                    quota:
+                      $ref: "#/components/schemas/KVStoreQuota"
+                      description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                    type:
+                      description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                      enum:
+                        - Store
+                      type: string
                   required:
                     - name
-                    - keys
                   type: object
                 type:
                   - array
@@ -5057,25 +5239,40 @@ components:
           items:
             additionalProperties: false
             properties:
+              deletion:
+                description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                enum:
+                  - retain
+                  - delete
+                type: string
               description:
                 description: What the Secret is for, for the installer who provides it.
                 type: string
               keys:
-                description: "The keys read from the Secret: its data must hold each of them."
+                description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                 items:
                   pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                   type: string
-                minItems: 1
                 type: array
               name:
-                description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                 maxLength: 63
                 minLength: 1
                 pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                 type: string
+              owner:
+                $ref: "#/components/schemas/WorkloadRef"
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+              quota:
+                $ref: "#/components/schemas/KVStoreQuota"
+                description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+              type:
+                description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                enum:
+                  - Store
+                type: string
             required:
               - name
-              - keys
             type: object
           type:
             - array
@@ -5219,7 +5416,7 @@ components:
           minimum: 0
           type: integer
         maxSize:
-          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
+          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
           pattern: ^[0-9]{1,15}((Ki|Mi|Gi|Ti)B?)?$
           patternDescription: "a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB)"
           type: string
@@ -5443,25 +5640,40 @@ components:
           items:
             additionalProperties: false
             properties:
+              deletion:
+                description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                enum:
+                  - retain
+                  - delete
+                type: string
               description:
                 description: What the Secret is for, for the installer who provides it.
                 type: string
               keys:
-                description: "The keys read from the Secret: its data must hold each of them."
+                description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                 items:
                   pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                   type: string
-                minItems: 1
                 type: array
               name:
-                description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                 maxLength: 63
                 minLength: 1
                 pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                 type: string
+              owner:
+                $ref: "#/components/schemas/WorkloadRef"
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+              quota:
+                $ref: "#/components/schemas/KVStoreQuota"
+                description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+              type:
+                description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                enum:
+                  - Store
+                type: string
             required:
               - name
-              - keys
             type: object
           type:
             - array
@@ -6191,7 +6403,7 @@ components:
       additionalProperties: false
       properties:
         kind:
-          description: "The kind of the object whose data the entry holds: KVStore, Bucket, SQLDatabase, Function for a local volume, or AddonObject for an add-on object's storage."
+          description: "The kind of the object whose data the entry holds: KVStore, Bucket, SQLDatabase, Secret for one of type Store, Function for a local volume, or AddonObject for an add-on object's storage."
           type: string
         name:
           description: The object's name; for a volume, its Function's.
@@ -6388,7 +6600,7 @@ components:
           description: "Load the member back into its own store, replacing its data; a Function's volume is loaded only when empty or named by its Function's DataMissing condition. The Restore then needs update on the Namespace, as an admin has, and another in-place Restore of the namespace is refused until it ends. It first takes the export Backup that status.export names, which needs the restored Backup's schedule, then holds the namespace while it loads: a failed load keeps the hold until funcdctl hold release --namespace. Exactly one of as, asLocation and inPlace."
           type: boolean
         kind:
-          description: "The member's kind, as the Backup's status.members lists it: KVStore, Bucket, Lake, SQLDatabase, Function for a Function's local volume, or an add-on's kind for an add-on object, which takes inPlace only."
+          description: "The member's kind, as the Backup's status.members lists it: KVStore, Bucket, Lake, SQLDatabase, Secret, Function for a Function's local volume, or an add-on's kind for an add-on object, which takes inPlace only."
           type: string
         name:
           description: "The member's name, as the Backup's status.members lists it: the store's, or for a volume, its Function's. A member the copy does not hold fails the Restore with reason MemberNotFound."
@@ -7095,6 +7307,8 @@ components:
           $ref: "#/components/schemas/ObjectMeta"
         spec:
           $ref: "#/components/schemas/SecretSpec"
+        status:
+          $ref: "#/components/schemas/SecretStatus"
       required:
         - metadata
         - spec
@@ -7108,15 +7322,45 @@ components:
           additionalProperties:
             contentEncoding: base64
             type: string
-          description: "The Secret's values by key, each in base64. Each key is an environment-variable name: a letter or an underscore, then letters, digits and underscores; a key that starts with FUNCD_ never reaches a workload. Each value must be UTF-8 text with no NUL byte: a Function or a Lake that binds a Secret holding another value does not start."
+          description: "Only for type Opaque: the Secret's values by key, each in base64. Only a person writes them: no workload does. Each key is an environment-variable name: a letter or an underscore, then letters, digits and underscores; a key that starts with FUNCD_ never reaches a workload. Each value must be UTF-8 text with no NUL byte: a Function or a Lake that binds a Secret holding another value does not start."
           type: object
         owner:
           $ref: "#/components/schemas/WorkloadRef"
-          description: The one Function or Job that may write the Secret's keys through ctx.secret, in its namespace, named with its kind, besides the writers that a RolesAssignment names, such as the Secret Data Writer role. The owner writes only while it binds the Secret. With no owner, only those writers can write it. An apply of the Secret replaces its data, keys a workload wrote included.
+          description: "Only for type Store: the one Function or Job that may write the Store's keys through ctx.secret, in its namespace, named with its kind, besides the writers that a RolesAssignment names, such as the Secret Data Writer role. The owner writes only while it binds the Store. With no owner, only those writers can write it."
+        quota:
+          $ref: "#/components/schemas/KVStoreQuota"
+          description: "Only for type Store: caps on the Store's total size, on each value and on each key."
         type:
-          description: funcd does not read it.
+          description: Opaque, the default, for configuration that people write in data, or Store for what workloads write. A Store starts empty, its values are encrypted at rest, no API shows them, and an apply changes none of them. The type of an existing Secret never changes.
           enum:
             - Opaque
+            - Store
+          type: string
+      type: object
+    SecretStatus:
+      additionalProperties: false
+      properties:
+        conditions:
+          description: The conditions that explain the phase.
+          items:
+            $ref: "#/components/schemas/Condition"
+          type:
+            - array
+            - "null"
+        observedGeneration:
+          description: The generation of the spec that funcd last acted on.
+          format: int64
+          type: integer
+        phase:
+          description: Where the object is in its lifecycle.
+          enum:
+            - Pending
+            - Deploying
+            - Ready
+            - Idle
+            - Degraded
+            - Failed
+            - Terminating
           type: string
       type: object
     Sensor:
@@ -7481,7 +7725,7 @@ components:
           minimum: 0
           type: integer
         maxSize:
-          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
+          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
           pattern: ^[0-9]{1,15}((Ki|Mi|Gi|Ti)B?)?$
           patternDescription: "a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB)"
           type: string
@@ -8090,25 +8334,40 @@ components:
                 items:
                   additionalProperties: false
                   properties:
+                    deletion:
+                      description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                      enum:
+                        - retain
+                        - delete
+                      type: string
                     description:
                       description: What the Secret is for, for the installer who provides it.
                       type: string
                     keys:
-                      description: "The keys read from the Secret: its data must hold each of them."
+                      description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                       items:
                         pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                         type: string
-                      minItems: 1
                       type: array
                     name:
-                      description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                      description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                       maxLength: 63
                       minLength: 1
                       pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                       type: string
+                    owner:
+                      $ref: "#/components/schemas/WorkloadRef"
+                      description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+                    quota:
+                      $ref: "#/components/schemas/KVStoreQuota"
+                      description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+                    type:
+                      description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                      enum:
+                        - Store
+                      type: string
                   required:
                     - name
-                    - keys
                   type: object
                 type:
                   - array
@@ -8131,25 +8390,40 @@ components:
           items:
             additionalProperties: false
             properties:
+              deletion:
+                description: "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."
+                enum:
+                  - retain
+                  - delete
+                type: string
               description:
                 description: What the Secret is for, for the installer who provides it.
                 type: string
               keys:
-                description: "The keys read from the Secret: its data must hold each of them."
+                description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them."
                 items:
                   pattern: ^[A-Za-z_][A-Za-z0-9_]*$
                   type: string
-                minItems: 1
                 type: array
               name:
-                description: The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it.
+                description: "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
                 maxLength: 63
                 minLength: 1
                 pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
                 type: string
+              owner:
+                $ref: "#/components/schemas/WorkloadRef"
+                description: "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, it is a Function and names one of the Workflow's steps."
+              quota:
+                $ref: "#/components/schemas/KVStoreQuota"
+                description: "Only with type Store: caps on the Store's total size, on each value and on each key."
+              type:
+                description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."
+                enum:
+                  - Store
+                type: string
             required:
               - name
-              - keys
             type: object
           type:
             - array

@@ -67,22 +67,43 @@ type KVStoreStatus struct {
 	Bindings int `json:"bindings,omitempty" doc:"The number of Function spec.bindings.kv entries that name the store."`
 }
 
-// EffectiveMaxValueBytes returns the per-value cap, applying the default when the spec is 0 and clamping to
+// EffectiveMaxValueBytes returns the per-value cap, applying the default when it is 0 and clamping to
 // MaxValueBytesLimit: a store persisted before Validate enforced the limit is never re-validated.
-func (s KVStoreSpec) EffectiveMaxValueBytes() int64 {
-	if s.Quota.MaxValueBytes <= 0 {
+func (q KVStoreQuota) EffectiveMaxValueBytes() int64 {
+	if q.MaxValueBytes <= 0 {
 		return DefaultMaxValueBytes
 	}
-	return min(s.Quota.MaxValueBytes, MaxValueBytesLimit)
+	return min(q.MaxValueBytes, MaxValueBytesLimit)
 }
 
-// EffectiveMaxKeyBytes returns the per-key cap, applying the default when the spec is 0 and clamping to
+// EffectiveMaxKeyBytes returns the per-key cap, applying the default when it is 0 and clamping to
 // MaxKeyBytesLimit: a store persisted before Validate enforced the limit is never re-validated.
-func (s KVStoreSpec) EffectiveMaxKeyBytes() int {
-	if s.Quota.MaxKeyBytes <= 0 {
+func (q KVStoreQuota) EffectiveMaxKeyBytes() int {
+	if q.MaxKeyBytes <= 0 {
 		return DefaultMaxKeyBytes
 	}
-	return min(s.Quota.MaxKeyBytes, MaxKeyBytesLimit)
+	return min(q.MaxKeyBytes, MaxKeyBytesLimit)
+}
+
+// check refuses, naming its field under path, a cap that is negative or above what a store can serve or hold, for a
+// KVStore and for a Secret of type Store.
+func (q KVStoreQuota) check(op, path string) error {
+	if err := q.Validate(op, path); err != nil {
+		return err
+	}
+	if q.MaxValueBytes < 0 {
+		return fault.Invalidf(op, "%s.maxValueBytes (%d) must not be negative", path, q.MaxValueBytes)
+	}
+	if q.MaxValueBytes > MaxValueBytesLimit {
+		return fault.Invalidf(op, "%s.maxValueBytes (%d) exceeds the largest servable value (%d bytes)", path, q.MaxValueBytes, MaxValueBytesLimit)
+	}
+	if q.MaxKeyBytes < 0 {
+		return fault.Invalidf(op, "%s.maxKeyBytes (%d) must not be negative", path, q.MaxKeyBytes)
+	}
+	if q.MaxKeyBytes > MaxKeyBytesLimit {
+		return fault.Invalidf(op, "%s.maxKeyBytes (%d) exceeds the largest storable key (%d bytes)", path, q.MaxKeyBytes, MaxKeyBytesLimit)
+	}
+	return nil
 }
 
 // GroupVersionKind returns the constant GVK for KVStore.
@@ -98,21 +119,8 @@ func (s *KVStore) Validate() error {
 	if err := validateMeta(s.TypeMeta, &s.ObjectMeta, KindKVStore); err != nil {
 		return err
 	}
-	q := s.Spec.Quota
-	if err := q.Validate(op, "spec.quota"); err != nil {
+	if err := s.Spec.Quota.check(op, "spec.quota"); err != nil {
 		return err
-	}
-	if q.MaxValueBytes < 0 {
-		return fault.Invalidf(op, "spec.quota.maxValueBytes (%d) must not be negative", q.MaxValueBytes)
-	}
-	if q.MaxValueBytes > MaxValueBytesLimit {
-		return fault.Invalidf(op, "spec.quota.maxValueBytes (%d) exceeds the largest servable value (%d bytes)", q.MaxValueBytes, MaxValueBytesLimit)
-	}
-	if q.MaxKeyBytes < 0 {
-		return fault.Invalidf(op, "spec.quota.maxKeyBytes (%d) must not be negative", q.MaxKeyBytes)
-	}
-	if q.MaxKeyBytes > MaxKeyBytesLimit {
-		return fault.Invalidf(op, "spec.quota.maxKeyBytes (%d) exceeds the largest storable key (%d bytes)", q.MaxKeyBytes, MaxKeyBytesLimit)
 	}
 	return validateTables(op, "spec.tables", s.Spec.Tables)
 }

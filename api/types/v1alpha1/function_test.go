@@ -132,7 +132,9 @@ func TestFunctionRootEntriesValidate(t *testing.T) {
 		"repeat":       {func(s *FunctionSpec) { s.KVStores[1] = KVStoreEntry{Ref: "counters"} }, `spec.kv[1] repeats the name "counters" of spec.kv[0]`},
 		"bad table":    {func(s *FunctionSpec) { s.KVStores[0].Tables[0].Name = "Bad_Name" }, "spec.kv[0].tables[0].name"},
 		"bad deletion": {func(s *FunctionSpec) { s.SQLDatabases = []SQLDatabaseEntry{{Name: "notes", Deletion: "purge"}} }, `spec.sql[0].deletion "purge"`},
-		"secret keys":  {func(s *FunctionSpec) { s.SecretDeclarations = []SecretDeclaration{{Name: "api-keys"}} }, "spec.secrets[0].keys is empty"},
+		"secret keys": {func(s *FunctionSpec) {
+			s.SecretDeclarations = []SecretDeclaration{{Name: "api-keys", Keys: []string{"A-B"}}}
+		}, "spec.secrets[0].keys[0]"},
 	} {
 		err := fn(tc.mutate).Validate()
 		if fault.KindOf(err) != fault.Invalid || !strings.Contains(err.Error(), tc.want) {

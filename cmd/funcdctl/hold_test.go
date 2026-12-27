@@ -27,6 +27,7 @@ type quietPlatform struct{}
 
 func (quietPlatform) Counts(context.Context) (map[v1.Kind]int, error)            { return nil, nil }
 func (quietPlatform) Orphans(context.Context) ([]string, error)                  { return nil, nil }
+func (quietPlatform) SecretOrphans(context.Context) ([]v1.ObjectRef, error)      { return nil, nil }
 func (quietPlatform) BucketOrphans(context.Context) ([]v1.ObjectRef, error)      { return nil, nil }
 func (quietPlatform) SQLOrphans(context.Context) ([]v1.ObjectRef, error)         { return nil, nil }
 func (quietPlatform) AddonOrphans(context.Context) ([]v1.ObjectRef, error)       { return nil, nil }

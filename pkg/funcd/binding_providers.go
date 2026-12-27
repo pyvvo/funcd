@@ -28,6 +28,7 @@ import (
 	"github.com/pyvvo/funcd/internal/kvstore"
 	lakegw "github.com/pyvvo/funcd/internal/lake/gateway"
 	"github.com/pyvvo/funcd/internal/lifecycle"
+	"github.com/pyvvo/funcd/internal/ownedstore"
 	platformconfig "github.com/pyvvo/funcd/internal/platform/config"
 	"github.com/pyvvo/funcd/internal/provider"
 	"github.com/pyvvo/funcd/internal/quota"
@@ -122,12 +123,17 @@ func (s *kvProvider) Facet() local.Facet {
 
 // BackupKinds is the KVStore kind over the KV driver's export and load, each when the driver offers it (ADR-0222).
 func (s *kvProvider) BackupKinds() []workload.MemberKind {
-	var export func(prefix string) snapshot.Source
-	if exp, ok := s.cfg.kvStore.(interface{ SnapshotPrefix(string) snapshot.Source }); ok {
+	export, load := kvExport(s.cfg.kvStore)
+	return []workload.MemberKind{workload.KVStores(s.cfg.store, export, load)}
+}
+
+// kvExport is kv's export of one store and its load, each nil when the driver offers none.
+func kvExport(kv kvstore.KV) (export func(prefix string) snapshot.Source, load workload.KVLoader) {
+	if exp, ok := kv.(interface{ SnapshotPrefix(string) snapshot.Source }); ok {
 		export = exp.SnapshotPrefix
 	}
-	load, _ := s.cfg.kvStore.(workload.KVLoader)
-	return []workload.MemberKind{workload.KVStores(s.cfg.store, export, load)}
+	load, _ = kv.(workload.KVLoader)
+	return export, load
 }
 
 func (s *kvProvider) Descriptors() []provider.Descriptor {
@@ -609,11 +615,12 @@ var (
 
 // lakeDeps are the parts the Lake provider is built over: the Platform's, and what blob, before it in the list, built.
 type lakeDeps struct {
-	authz   auth.Authorizer
-	master  []byte // the proxies derive and check the per-function lake tokens with it (ADR-0137)
-	floor   *quota.Floor
-	secrets lakesvc.SecretResolver
-	routes  *router.Aggregator // the opt-in external edge entry to a proxy (ADR-0138)
+	authz     auth.Authorizer
+	master    []byte // the proxies derive and check the per-function lake tokens with it (ADR-0137)
+	floor     *quota.Floor
+	secrets   lakesvc.SecretResolver
+	storeKeys ownedstore.StoreKeys // the keys a Store holds, for a declared one
+	routes    *router.Aggregator   // the opt-in external edge entry to a proxy (ADR-0138)
 	// s3 is blob's: an engine's key pair is derived over its Lake identity by the deriver a Function's comes from
 	// (ADR-0085, ADR-0175).
 	s3   function.S3GatewayInjection
@@ -661,6 +668,7 @@ func (s *lakeProvider) build(d lakeDeps) error {
 		Store:      c.store,
 		Provider:   engineRuntime,
 		Secrets:    d.secrets,
+		StoreKeys:  d.storeKeys,
 		S3Endpoint: c.s3gwEndpoint,
 		ImageFor:   c.imageFor,
 		Logger:     c.logger,
@@ -809,18 +817,27 @@ func (s *eventingProvider) Run(ctx context.Context) {
 }
 
 // secretsProvider is the secrets provider (ADR-0310 Decision 6): the PDP-checked secret resolver (ADR-0022), which the
-// Function reconciler (ADR-0057), lake and the workload backups read, the facade a worker reads each secret through,
-// on every read (ADR-0249), and the readiness check's secret kind (ADR-0321).
+// Function reconciler (ADR-0057) reads, and engines, the same one that also loads a Store's keys, for the Lake and
+// add-on engines and the workload backups; the facade a worker reads and writes each secret through, on every call
+// (ADR-0249); the readiness check's secret kind (ADR-0321); and the Secrets of type Store (ADR-0379), whose entries live
+// in the KV engine: their status, reclaim, quota, delete guard and backup member kind.
 type secretsProvider struct {
 	cfg      *config
 	resolver *secrets.Resolver
+	engines  *secrets.Resolver
+	entries  secretsvc.Entries
 	facade   *secretsvc.Facade
+	stores   *secretsvc.Reconciler
 }
 
 var (
-	_ describer      = (*secretsProvider)(nil)
-	_ facetHook      = (*secretsProvider)(nil)
-	_ dependencyHook = (*secretsProvider)(nil)
+	_ lifecycle.Reclaimer = (*secretsProvider)(nil)
+	_ describer           = (*secretsProvider)(nil)
+	_ quotaHook           = (*secretsProvider)(nil)
+	_ admissionHook       = (*secretsProvider)(nil)
+	_ facetHook           = (*secretsProvider)(nil)
+	_ dependencyHook      = (*secretsProvider)(nil)
+	_ backupHook          = (*secretsProvider)(nil)
 )
 
 func (s *secretsProvider) Name() string { return "secrets" }
@@ -831,19 +848,61 @@ func (s *secretsProvider) Descriptors() []provider.Descriptor {
 }
 
 // build builds the resolver over authz, which sends a workload's secret::read to the PDP and a coarse read to the
-// control plane's authorizer (ADR-0321 Decision 3), then the facade over it. New builds it once the PDP exists, before
-// every other provider.
-func (s *secretsProvider) build(authz auth.Authorizer) error {
+// control plane's authorizer (ADR-0321 Decision 3), then the Stores' entries and the facade over them. New builds it
+// once the PDP exists, before every other provider.
+func (s *secretsProvider) build(authz auth.Authorizer, chk quota.Checker) error {
 	const op = "funcd.New"
 	c := s.cfg
 	var err error
 	if s.resolver, err = secrets.NewResolver(secrets.Deps{Store: c.store, Authorizer: authz, Logger: c.logger}); err != nil {
 		return fault.Wrapf(err, fault.KindOf(err), op, "build secrets resolver")
 	}
-	if s.facade, err = secretsvc.NewFacade(secretsvc.Deps{Store: c.store, Resolver: s.resolver}); err != nil {
+	s.entries = secretsvc.NewEntries(c.kvStore, c.secretStores)
+	s.engines = s.resolver.LoadingStores(s.entries)
+	if s.facade, err = secretsvc.NewFacade(secretsvc.Deps{Store: c.store, Resolver: s.resolver, Entries: s.entries, KV: c.kvStore, Quota: chk}); err != nil {
 		return fault.Wrapf(err, fault.KindOf(err), op, "build secret facade")
 	}
 	return nil
+}
+
+// buildStores builds the Stores' reconciler and registers it, once the storage prober and the controller exist.
+func (s *secretsProvider) buildStores(prober *health.Prober, ctrl *controller.Controller) error {
+	c := s.cfg
+	prefixMgr, _ := c.kvStore.(kvsvc.PrefixManager)
+	var err error
+	if s.stores, err = secretsvc.NewReconciler(secretsvc.ReconcilerDeps{Store: c.store, KV: prefixMgr, Mode: c.secretStoreMode, Health: prober,
+		Hold: c.gate(), QuarantinePeriod: c.quarantinePeriodOrDefault(), Now: c.quarantineNow, Logger: c.logger}); err != nil {
+		return fault.Wrapf(err, fault.KindOf(err), "funcd.New", "build the Stores' reconciler")
+	}
+	ctrl.Register(v1.KindSecret.GVK(), s.stores)
+	return nil
+}
+
+// Reclaim moves aside the entries of each Store deleted before its reconcile ran, before one of the same name can be
+// created (ADR-0379 Decision 9, ADR-0288).
+func (s *secretsProvider) Reclaim(ctx context.Context) error {
+	return s.stores.ReclaimDeleted(ctx, s.cfg.quarantineNow())
+}
+
+// Quotas is the Stores' quota, when the KV driver counts its usage.
+func (s *secretsProvider) Quotas() map[v1.Kind]quota.Source {
+	kv, ok := s.cfg.kvStore.(kvstore.Usager)
+	if !ok {
+		return nil
+	}
+	return map[v1.Kind]quota.Source{v1.KindSecret: secretQuotas(kv, s.cfg.store)}
+}
+
+// Admissions are the Secret rules: the type of one never changes, and no delete of a Store still bound or holding
+// entries (ADR-0379 Decisions 1 and 9).
+func (s *secretsProvider) Admissions(r admission.StoreReader) []admission.Admission {
+	return []admission.Admission{admission.NewSecretStoreAdmission(r, kvProber{s.cfg.kvStore}, secretsvc.Stores.Prefix)}
+}
+
+// BackupKinds is the Store kind over the KV driver's export and load, each when the driver offers it (ADR-0379 Decision 10).
+func (s *secretsProvider) BackupKinds() []workload.MemberKind {
+	export, load := kvExport(s.cfg.kvStore)
+	return []workload.MemberKind{workload.SecretStores(s.cfg.store, secretsvc.Stores.Prefix, s.cfg.secretStores, export, load)}
 }
 
 // Dependencies gives the readiness check its secret kind (ADR-0321 Decision 4): a Function's access to each bound Secret.
