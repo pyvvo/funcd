@@ -6450,7 +6450,7 @@ components:
       additionalProperties: false
       properties:
         kind:
-          description: "The object's kind: KVStore, Bucket, or Function for a Function's local volume."
+          description: "The object's kind: KVStore, Bucket, Secret for one of type Store, or Function for a Function's local volume."
           type: string
         name:
           description: The object's name; for a volume, its Function's.

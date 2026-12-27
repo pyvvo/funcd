@@ -1,0 +1,106 @@
+# The Store demo-token of the secret-writer example, copied every night at 02:00 UTC to the Bucket backups of the same
+# local platform, which funcdctl dev serves through its S3 gateway on port 8082. This target only shows how the kinds
+# work: a copy kept on the platform that it protects is lost with that platform. backups-key holds the S3 key pair that
+# funcdctl dev gives the Function token-owner, the owner of the prefix default of backups. The two age recipients are
+# test keys: this file publishes the identity of the first one, so a copy encrypted for them protects nothing.
+# The Restore demo-token-back puts that copy back into demo-token, in place, which only an admin may do. It reads the
+# copy with the test identity of backups-identity.
+apiVersion: funcd.io/v1alpha1
+kind: Bucket
+metadata:
+  name: backups
+  namespace: default
+  resourceGroup: rg1
+spec:
+  prefixes:
+    - name: default
+      owner:
+        kind: Function
+        name: token-owner
+---
+apiVersion: funcd.io/v1alpha1
+kind: RolesAssignment
+metadata:
+  name: token-owner-reads-backups
+  namespace: default
+  resourceGroup: rg1
+spec:
+  principal:
+    kind: Function
+    name: token-owner
+  assignments:
+    - roleRef:
+        kind: BuiltinRole
+        name: Blob Data Reader
+      scope:
+        kind: BucketPrefix
+        name: backups/default
+---
+apiVersion: funcd.io/v1alpha1
+kind: Secret
+metadata:
+  name: backups-key
+  namespace: default
+  resourceGroup: rg1
+spec:
+  data:
+    AWS_ACCESS_KEY_ID: RlVOQ0RJWUFHSVpMR01GMldZNUFBT1JYV1daTE9GVlhYTzNURk9J
+    AWS_SECRET_ACCESS_KEY: WFpTQUdIWVd1SVAyZVQ2bHJaWWhIdk1xOEVnSG5FRE1nQmJCWVlNS1gwST0=
+---
+apiVersion: funcd.io/v1alpha1
+kind: BackupSchedule
+metadata:
+  name: demo-token-nightly
+  namespace: default
+  resourceGroup: rg1
+spec:
+  schedule: 0 2 * * *
+  scope:
+    secrets:
+      - demo-token
+  target:
+    url: s3://backups?endpoint=http://127.0.0.1:8082&region=us-east-1&use_path_style=true
+    credentialsSecret: backups-key
+  encryption:
+    recipients:
+      - age1gvngj00ucwlleuk898r0s3umcacr5mxhkv4fy67evygxsmlgpanq43ttm3
+      - age1263g0rath75xcgy9wh9cd6p9tpdn6wq35t5fa5pajnna4u7tgyhsxd384c
+---
+apiVersion: funcd.io/v1alpha1
+kind: Backup
+metadata:
+  name: demo-token-now
+  namespace: default
+  resourceGroup: rg1
+spec:
+  schedule: demo-token-nightly
+---
+apiVersion: funcd.io/v1alpha1
+kind: Secret
+metadata:
+  name: backups-identity
+  namespace: default
+  resourceGroup: rg1
+spec:
+  data:
+    AGE_IDENTITY: QUdFLVNFQ1JFVC1LRVktMVJDMDc4NU0wNkRaSjg0RzVNSFVNV1pUR0ZNVllRNDk0SjRERDVKOVg4TExTOVMwTDdFMlFKNzVTUTU=
+---
+# region restore
+# Test values: backups-key holds the S3 key pair that the banner of funcdctl dev prints, and backups-identity holds the
+# published identity of the first recipient of the copy.
+apiVersion: funcd.io/v1alpha1
+kind: Restore
+metadata:
+  name: demo-token-back
+  namespace: default
+  resourceGroup: rg1
+spec:
+  backup: demo-token-now
+  source:
+    credentialsSecret: backups-key
+    identitySecret: backups-identity
+  members:
+    - kind: Secret
+      name: demo-token
+      inPlace: true
+# endregion restore

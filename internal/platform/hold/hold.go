@@ -107,7 +107,7 @@ type QuarantineEntry struct {
 
 // QuarantineReturn asks for an object's quarantined data back (ADR-0288 Decision 6).
 type QuarantineReturn struct {
-	Kind      v1.Kind          `json:"kind" doc:"The object's kind: KVStore, Bucket, or Function for a Function's local volume."`
+	Kind      v1.Kind          `json:"kind" doc:"The object's kind: KVStore, Bucket, Secret for one of type Store, or Function for a Function's local volume."`
 	Namespace v1.NamespaceName `json:"namespace" doc:"The object's namespace."`
 	Name      v1.ObjectName    `json:"name" doc:"The object's name; for a volume, its Function's."`
 	Volume    v1.ObjectName    `json:"volume,omitempty" doc:"With kind Function, the name of the local volume."`

@@ -7,7 +7,8 @@ description: Back up the stores of a namespace to an S3 bucket on a schedule, an
 
 A **BackupSchedule** copies a namespace's stores to an S3 bucket, its **target**, on a cron schedule. Each copy is a
 **Backup**; a **Restore** loads one into empty stores or back into its own
-([how it works](../../platform/disaster-recovery.md)).
+([how it works](../../platform/disaster-recovery.md)). The operator backs up the server itself with a
+[platform backup](platform-backup.md).
 
 The example backs up the Bucket `lakehouse` of [s3-roundtrip](../services/bucket/index.md) into an empty Bucket,
 `lakehouse-copy`. Install the
@@ -178,10 +179,96 @@ export; a non-empty volume fails with `NotEmpty`. A stop during a load ends it `
 the stores, then lift the hold with [`funcdctl hold release --namespace`](../tools/funcdctl/spec.md#funcdctl-hold-release)
 (admin only, refused while the Restore runs). No new in-place Restore runs while it stands.
 
+## Back up and restore a Secret of type Store
+
+A Secret of type [`Store`](../services/secrets/index.md#keep-a-value-that-a-function-writes) holds values that Functions
+write, which no manifest can bring back. The example backs up the Store `demo-token`, deletes its key, and restores the
+Store in place. It uses the two clones of [Usage](#usage).
+
+Stop the `funcdctl dev` of Usage, then start this example from the root folder of funcd-typescript:
+
+```console
+$ funcdctl dev examples/secret-writer --gport 8080 --cport 8081 --s3port 8082
+```
+
+In another terminal, in the folder that holds both clones, call `token-owner`, the Function that owns the Store. It
+writes the key `TOKEN`:
+
+```console
+$ curl -s -X POST -H 'content-type: application/json' -d '{"op":"put","value":"token-v2"}' http://127.0.0.1:8080/function/token-owner
+{"token":"token-v2"}
+```
+
+Apply the schedule and a Backup, from
+[`store-backup.yaml`](https://github.com/pyvvo/funcd/blob/main/api/types/v1alpha1/examples/disaster-recovery/store-backup.yaml):
+
+```console
+$ funcdctl --server http://127.0.0.1:8081 --token funcd-dev-token apply -f funcd/api/types/v1alpha1/examples/disaster-recovery/store-backup.yaml
+applied Bucket/backups
+applied RolesAssignment/token-owner-reads-backups
+applied Secret/backups-key
+applied BackupSchedule/demo-token-nightly
+applied Backup/demo-token-now
+```
+
+Repeat until the phase is `Succeeded` or `Failed`:
+
+```console
+$ funcdctl --server http://127.0.0.1:8081 --token funcd-dev-token get backup demo-token-now -n default -o json
+```
+
+After `Succeeded`, delete the key:
+
+```console
+$ curl -s -X POST -H 'content-type: application/json' -d '{"op":"delete"}' http://127.0.0.1:8080/function/token-owner
+{"token":null}
+```
+
+Apply the Restore, from
+[`store-restore.yaml`](https://github.com/pyvvo/funcd/blob/main/api/types/v1alpha1/examples/disaster-recovery/store-restore.yaml),
+which repeats the objects of `store-backup.yaml`. A restore in place needs an admin, so use the admin token of
+`funcdctl dev`:
+
+```console
+$ funcdctl --server http://127.0.0.1:8081 --token funcd-dev-admin-token apply -f funcd/api/types/v1alpha1/examples/disaster-recovery/store-restore.yaml
+applied Bucket/backups
+applied RolesAssignment/token-owner-reads-backups
+applied Secret/backups-key
+applied BackupSchedule/demo-token-nightly
+applied Backup/demo-token-now
+applied Secret/backups-identity
+applied Restore/demo-token-back
+```
+
+Repeat until the phase is `Succeeded` or `Failed`:
+
+```console
+$ funcdctl --server http://127.0.0.1:8081 --token funcd-dev-token get restore demo-token-back -n default -o json
+```
+
+After `Succeeded`, read the key through `token-user`, which may read the Store. It may not write it, so its answer also
+holds the refusal of its write:
+
+```console
+$ curl -s -X POST -H 'content-type: application/json' -d '{"value":"token-v3"}' http://127.0.0.1:8080/function/token-user
+{"token":"token-v2","error":"context.secret.put failed: 403 {\"type\":\"urn:funcd:problem:forbidden\",\"title\":\"Forbidden\",\"status\":403,\"detail\":\"secrets.CheckWrite: write secret \\\"demo-token\\\" in \\\"default\\\" denied: cedar: forbidden by policy builtin/secret-single-writer\"}\n"}
+```
+
+Press Ctrl-C in the first terminal to stop. The schedule names the Store under `secrets`:
+
+::include[../../../../api/types/v1alpha1/examples/disaster-recovery/store-backup.yaml#backupschedule]
+
+The Restore names it with `kind: Secret`:
+
+::include[../../../../api/types/v1alpha1/examples/disaster-recovery/store-restore.yaml#restore]
+
+- With `as` and the name of another empty Store instead of `inPlace`, the values go into that Store, `demo-token` keeps
+  its own, and a developer can apply the Restore.
+- The Backup `demo-token-back-before`, which the Restore made first, holds what the Restore replaced.
+
 ## Bring a namespace back after a host loss
 
-After the operator's `funcd restore run` ([Platform page](../../platform/disaster-recovery.md#after-a-host-loss)),
-each namespace with a BackupSchedule stays held: its Functions refuse calls. Each schedule lists its target and
+After the operator has [restored the platform](platform-restore.md), each namespace with a BackupSchedule stays held: its Functions refuse calls. Each schedule lists its target and
 records every whole slot copy made after the platform backup as a `Succeeded` Backup; Backups made by hand and exports
 get no record. Until that listing succeeds, the schedule's `TargetSynced` condition is `False` (`PlatformRestored`, or
 `ListFailed`) and it creates no Backup.
@@ -277,7 +364,8 @@ These local errors stop a command before any server answers:
 
 - `funcdctl dev` derives each Function's S3 key pair from a constant and prints the first one in its banner; a server
   derives its own, so the example's Secret works only under `funcdctl dev`.
-- Its token, `funcd-dev-token`, is a developer of `default`: in-place Restores and `hold release` are refused.
+- Its token `funcd-dev-token` is a developer of `default`. An in-place Restore and `hold release` need its admin token,
+  `funcd-dev-admin-token`.
 - Everything stays in memory unless [`--persist`](../tools/funcdctl/spec.md#funcdctl-dev) keeps it in `.funcd-dev`
   (or `--persist-to`); delete that folder to start over.
 
@@ -285,6 +373,8 @@ These local errors stop a command before any server answers:
 
 - [s3-roundtrip in TypeScript](https://github.com/pyvvo/funcd-typescript/tree/main/examples/s3-roundtrip): the Bucket
   backed up above.
+- [secret-writer in TypeScript](https://github.com/pyvvo/funcd-typescript/tree/main/examples/secret-writer): the Secret
+  of type `Store` backed up above.
 - [todo](https://github.com/pyvvo/funcd-functions/tree/main/apps/todo): an App drill with Backups of a KV store, a
   Bucket, a Lake and a SQL database, Restores under new names and in place, and a platform restore.
 - [volumes](https://github.com/pyvvo/funcd-functions/tree/main/apps/volumes): a lost local volume restored in place.

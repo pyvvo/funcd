@@ -1,0 +1,79 @@
+# The Store demo-token of the secret-writer example, copied every night at 02:00 UTC to the Bucket backups of the same
+# local platform, which funcdctl dev serves through its S3 gateway on port 8082. This target only shows how the kinds
+# work: a copy kept on the platform that it protects is lost with that platform. backups-key holds the S3 key pair that
+# funcdctl dev gives the Function token-owner, the owner of the prefix default of backups. The two age recipients are
+# test keys: store-restore.yaml publishes the identity of the first one, so a copy encrypted for them protects nothing.
+# The Backup demo-token-now copies the Store at once, without waiting for the schedule's next slot.
+apiVersion: funcd.io/v1alpha1
+kind: Bucket
+metadata:
+  name: backups
+  namespace: default
+  resourceGroup: rg1
+spec:
+  prefixes:
+    - name: default
+      owner:
+        kind: Function
+        name: token-owner
+---
+apiVersion: funcd.io/v1alpha1
+kind: RolesAssignment
+metadata:
+  name: token-owner-reads-backups
+  namespace: default
+  resourceGroup: rg1
+spec:
+  principal:
+    kind: Function
+    name: token-owner
+  assignments:
+    - roleRef:
+        kind: BuiltinRole
+        name: Blob Data Reader
+      scope:
+        kind: BucketPrefix
+        name: backups/default
+---
+apiVersion: funcd.io/v1alpha1
+kind: Secret
+metadata:
+  name: backups-key
+  namespace: default
+  resourceGroup: rg1
+spec:
+  data:
+    AWS_ACCESS_KEY_ID: RlVOQ0RJWUFHSVpMR01GMldZNUFBT1JYV1daTE9GVlhYTzNURk9J
+    AWS_SECRET_ACCESS_KEY: WFpTQUdIWVd1SVAyZVQ2bHJaWWhIdk1xOEVnSG5FRE1nQmJCWVlNS1gwST0=
+---
+# region backupschedule
+# Test values: backups-key holds the S3 key pair that the banner of funcdctl dev prints, and the two recipients are
+# published test keys.
+apiVersion: funcd.io/v1alpha1
+kind: BackupSchedule
+metadata:
+  name: demo-token-nightly
+  namespace: default
+  resourceGroup: rg1
+spec:
+  schedule: 0 2 * * *
+  scope:
+    secrets:
+      - demo-token
+  target:
+    url: s3://backups?endpoint=http://127.0.0.1:8082&region=us-east-1&use_path_style=true
+    credentialsSecret: backups-key
+  encryption:
+    recipients:
+      - age1gvngj00ucwlleuk898r0s3umcacr5mxhkv4fy67evygxsmlgpanq43ttm3
+      - age1263g0rath75xcgy9wh9cd6p9tpdn6wq35t5fa5pajnna4u7tgyhsxd384c
+# endregion backupschedule
+---
+apiVersion: funcd.io/v1alpha1
+kind: Backup
+metadata:
+  name: demo-token-now
+  namespace: default
+  resourceGroup: rg1
+spec:
+  schedule: demo-token-nightly
