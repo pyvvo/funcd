@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.0](https://github.com/pyvvo/funcd/compare/v0.59.0...v0.60.0) (2026-12-27)
+
+
+### Features
+
+* **secrets:** the operator replaces the Secrets key while funcd serves (ADR-0380) ([#1659](https://github.com/pyvvo/funcd/issues/1659)) ([dc75661](https://github.com/pyvvo/funcd/commit/dc75661067e6c89a392c2de79577a9c4521d5098))
+
 ## [0.59.0](https://github.com/pyvvo/funcd/compare/v0.58.1...v0.59.0) (2026-12-27)
 
 
