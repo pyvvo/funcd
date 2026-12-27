@@ -373,6 +373,37 @@ func TestScenarioRestoredInstanceStartsNewChain(t *testing.T) {
 	require.True(t, hasKey(t, c, "x"))
 }
 
+// A target's URL may set a prefix (ADR-0203 Decision 5). A restored instance's first Ship still ends, with the base of a
+// new chain: it seeks the highest chain that the target holds, and the seek once started from the first key again and
+// again.
+func TestARestoredInstanceShipsToATargetWithAPrefix(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	s := s3stub.New(t, nil)
+	bucket, err := gocloud.OpenWith(ctx, s.URL("prefix=prod/"), gocloud.OpenOptions{CredentialsFile: s3stub.CredentialsFile(t, "AKIDBOX")})
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = bucket.Close() })
+	a, aseams := openBackupKV(t, t.TempDir(), bucket)
+	t.Cleanup(func() { _ = a.(io.Closer).Close() })
+	putKeys(t, a, "k")
+	ship(t, aseams)
+	putKeys(t, a, "l")
+	ship(t, aseams)
+
+	dir := t.TempDir()
+	require.NoError(t, RestoreDir(ctx, dir, bucket, Point{Chain: 1, Segment: 1}, unsealed))
+	b, bseams := openBackupKV(t, dir, bucket)
+	t.Cleanup(func() { _ = b.(io.Closer).Close() })
+	_, err = bseams.Backup.Ship(ctx)
+	require.NoError(t, err)
+	points, err := ListPoints(ctx, bucket)
+	require.NoError(t, err)
+	last := points[len(points)-1]
+	require.Equal(t, uint64(2), last.Chain, "%+v", points)
+	require.True(t, last.Restorable)
+}
+
 // ageSeal seals to r, the opener test's envelope.
 func ageSeal(r age.Recipient) backup.Seal {
 	return func(dst io.Writer) (io.WriteCloser, error) { return age.Encrypt(dst, r) }
