@@ -144,7 +144,8 @@ func lastPreApply(rev *v1.AppRevision) time.Time {
 
 // preHookParts are the entries a pass writes while the latest revision's pre-hooks are not done (Decision 4): in
 // section order, the configMaps a pre-hook Function's spec.bindings.config names and the kv, buckets, sql, Store and
-// lakes entries it binds, with the configMaps and buckets of such a lake, then the pre-hook Functions. A ref entry is never written.
+// lakes entries it binds, with the configMaps and buckets of such a lake, then the pre-hook Functions. A ref entry is
+// never written.
 func preHookParts(a *v1.App, ents []entry) []entry {
 	parts := partsOf(a)
 	need := make(map[v1.ObjectRef]bool)

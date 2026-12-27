@@ -221,3 +221,27 @@ func TestScenarioSecretOwnerSplitsThePool(t *testing.T) {
 	require.True(t, refusedWrite(r.writeCall(t, "api", op("put", "oauth", "TOKEN", "x"))), "api is no writer")
 	require.Equal(t, "t2", *r.writeCall(t, "api", op("get", "oauth", "TOKEN", "")).Key, "api reads the owner's write")
 }
+
+// ADR-0379 Decision 11: a Lake's engine takes from a bound Store the keys named like an environment variable, and a
+// value a workload writes there reaches it at a later pass, which replaces the engine, though no event tells of it.
+func TestLakeEngineReadsItsStore(t *testing.T) {
+	t.Parallel()
+	r, _ := newPolicyRig(t)
+	r.applyOAuth(t, "")
+	r.seed(t, "QUACK_TOKEN", "t1")
+	r.seed(t, "lea/drive/s42", "t0")
+	require.NoError(t, (&lakeRig{p: r.p, c: r.c}).apply(t, lakeOn("lakehouse", func(s *v1.LakeSpec) {
+		ownLakehouse(s)
+		s.SecretDeclarations = []v1.SecretDeclaration{{Name: "oauth", Keys: []string{"QUACK_TOKEN"}}}
+		s.Bindings.Secret = []v1.ObjectName{"oauth"}
+	})))
+	has := func(value string) func() bool {
+		return func() bool { return r.engine.lastEnv()["QUACK_TOKEN"] == value }
+	}
+	require.Eventually(t, has("t1"), policyWait, policyTick, "the engine starts with the Store's key")
+	for k, v := range r.engine.lastEnv() {
+		require.NotEqual(t, "t0", v, "%s: a key that is no environment name stays out", k)
+	}
+	r.seed(t, "QUACK_TOKEN", "t2")
+	require.Eventually(t, has("t2"), policyWait, policyTick, "the engine is replaced for the new value")
+}

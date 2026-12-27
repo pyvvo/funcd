@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/pkg/funcd"
 )
 
@@ -187,4 +188,44 @@ func TestScenarioApplyKeepsEntries(t *testing.T) {
 	e.apply(t, again)
 	e.waitApp(t, "hub", v1.ConditionTrue, "", appWithin)
 	require.Equal(t, "token-1", e.secretValue(t, "sync", secretOp{Op: "get", Key: leaEntry}), "a new hub that names the Store reads it")
+}
+
+// ADR-0379 Decisions 5 and 11: on a server with no Secrets key, the Store is Pending and says what to set, and the
+// Functions that bind it are not ready, their call refused rather than their value lost.
+func TestStoreOfAServerWithNoKey(t *testing.T) {
+	t.Parallel()
+	e := startGC(t, funcd.WithSecretStores(secretsvc.ModeNoKey, nil))
+	e.apply(t, bankAPI())
+	writeStep(t, e.src, "hub", secretsHandler)
+	e.apply(t, hubApp("1.0.0", pushStepImage(t, e.layout, e.src, "hub")))
+	e.waitExists(t, v1.KindSecret, "connections")
+	e.waitExists(t, v1.KindFunction, "connect")
+	require.Eventually(t, func() bool {
+		c, _ := e.object(t, v1.KindSecret, "connections").(*v1.Secret).Status.Conditions.Get("Ready")
+		return c.Reason == secretsvc.ReasonEncryptionKeyMissing && strings.Contains(c.Message, "set secrets.encryptionKeyFile")
+	}, appWithin, stackTick)
+	require.Eventually(t, func() bool {
+		c, _ := e.object(t, v1.KindFunction, "connect").(*v1.Function).Status.Conditions.Get("RevisionReady")
+		return c.Reason == "DependencyNotReady" && strings.Contains(c.Message, `Store "connections" is not Ready`)
+	}, appWithin, stackTick)
+}
+
+// A defined Store with deletion: delete goes with its App, its entries too.
+func TestDefinedStoreGoesWithItsApp(t *testing.T) {
+	t.Parallel()
+	e := startHub(t)
+	a := hubApp("1.0.0", pushStepImage(t, e.layout, e.src, "hub"))
+	a.Spec.Secrets[0].Deletion = v1.DeletionDelete
+	e.apply(t, a)
+	e.waitApp(t, "hub", v1.ConditionTrue, "", appWithin)
+	require.Equal(t, secretAnswer{}, e.secretCall(t, "connect", secretOp{Op: "put", Key: leaEntry, Value: "token-1"}))
+	records := func() []string {
+		keys, err := e.kv.List(e.ctx, secretsvc.Stores.Prefix("default", "connections"))
+		require.NoError(t, err)
+		return keys
+	}
+	require.Len(t, records(), 1)
+	e.del(t, v1.KindApp, "hub")
+	e.waitGone(t, v1.KindSecret, "connections")
+	require.Eventually(t, func() bool { return len(records()) == 0 }, appWithin, stackTick, "its entries go too")
 }

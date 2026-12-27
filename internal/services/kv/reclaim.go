@@ -96,8 +96,9 @@ func (r *Reclaimer) exists(ctx context.Context, ns v1.NamespaceName, name v1.Obj
 }
 
 // Deleted lists each store of the space that holds data and whose object does not exist, what ReclaimDeleted would move
-// (ADR-0206 Decision 6), with the errors of the lookups it could not make. A key whose first two segments under the root are not DNS labels belongs to another user of the KV
-// substrate (the eventing watermarks, the quarantines) and is left alone.
+// (ADR-0206 Decision 6), with the errors of the lookups it could not make. A key whose first two segments under the
+// root are not DNS labels belongs to another user of the KV substrate (the eventing watermarks, the quarantines) and is
+// left alone.
 func (r *Reclaimer) Deleted(ctx context.Context) ([]v1.ObjectRef, error) {
 	const op = "services.kv.ReclaimDeleted"
 	if r.kv == nil {

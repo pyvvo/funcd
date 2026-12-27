@@ -1,7 +1,7 @@
 # ADR-0379: A Secret of type Store holds what workloads write
 
-- **Status**: Accepted (2026-12-27), by the decider's delegation ("you'll self accept then ship"), after an independent
-  judge passed it in its third round with no open finding; Proposed (2026-12-27)
+- **Status**: Reviewing (2026-12-27); Accepted (2026-12-27), by the decider's delegation ("you'll self accept then
+  ship"), after an independent judge passed it in its third round with no open finding; Proposed (2026-12-27)
 - **Date**: 2026-12-27
 - **Deciders**: green-0-rabbit
 - **Tags**: secrets, kv, storage, encryption, backup, apps, shims
@@ -366,7 +366,7 @@ KV directory holds its value. **Done**: `scripts/agent/gate.sh` and the lane pas
 
 ## References
 
-- Board card "A Secret that works as a store, for the secrets that Functions create"; #1432 (Functions write Secrets),
-  #93 (a changed key), #1486 (Secrets on worker nodes).
+- #1654 (this feature); board card "A Secret that works as a store, for the secrets that Functions create"; #1432
+  (Functions write Secrets), #93 (a changed key), #1486 (Secrets on worker nodes).
 - Azure Key Vault REST API 2026-04-01, `Azure/azure-rest-api-specs`, `Secrets/stable/2026-04-01/secrets.json`; Badger
   v4.9.6 `options.go:624` (both read 2026-12-27).

@@ -3,6 +3,7 @@ package workload_test
 import (
 	"bytes"
 	"context"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,6 +14,7 @@ import (
 	"github.com/pyvvo/funcd/internal/backup/workload"
 	"github.com/pyvvo/funcd/internal/blob/gocloud"
 	"github.com/pyvvo/funcd/internal/kvstore"
+	"github.com/pyvvo/funcd/internal/kvstore/badger"
 	"github.com/pyvvo/funcd/internal/kvstore/memory"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/snapshot"
@@ -62,6 +64,10 @@ func TestScenarioStoreRestoresElsewhere(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	from := newSecretServer(t, secretsvc.ModeSealed, 'a')
+	disk, err := badger.Open(t.TempDir())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, disk.(io.Closer).Close()) })
+	from.kv, from.entries = disk, secretsvc.NewEntries(disk, from.sealer)
 	want := map[string]string{"lea/drive/s42": "t1", "max/mail/s7": "t2"}
 	for k, v := range want {
 		require.NoError(t, from.entries.Put(ctx, "orders", "connections", k, []byte(v)))

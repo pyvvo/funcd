@@ -218,6 +218,24 @@ func (r *wbRig) kv(store string) map[string]string {
 	return out
 }
 
+// ADR-0379 Decision 11: a schedule's credentials may sit in a Store, whose keys the run reads as a config Secret's.
+func TestBackupCredentialsFromAStore(t *testing.T) {
+	t.Parallel()
+	r := newWBRig(t, wbOptions{setup: func(r *wbRig) {
+		r.seed(&v1.Secret{TypeMeta: tmeta(v1.KindSecret), ObjectMeta: ordersMeta("writer-store"), Spec: v1.SecretSpec{Type: v1.SecretTypeStore}})
+	}})
+	r.create(r.dev, r.schedule("orders-nightly", "0 3 * * *", func(s *v1.BackupScheduleSpec) { s.Target.CredentialsSecret = "writer-store" }))
+	r.create(r.dev, r.backupObj("b1", "orders-nightly"))
+	b := r.waitBackup("b1", v1.RunFailed)
+	c, _ := b.Status.Conditions.Get("Ready")
+	require.Contains(t, c.Message, "AWS_ACCESS_KEY_ID", "an empty Store lacks the key")
+	for k, v := range map[string]string{"AWS_ACCESS_KEY_ID": "AKIDWRITER", "AWS_SECRET_ACCESS_KEY": "w"} {
+		require.NoError(t, r.p.secrets.entries.Put(r.ctx, "orders", "writer-store", k, []byte(v)))
+	}
+	r.create(r.dev, r.backupObj("b2", "orders-nightly"))
+	r.waitBackup("b2", v1.RunSucceeded)
+}
+
 // schedule is the orders-nightly fixture: 03:00 Paris, orders-state and orders-files, onto the stub.
 func (r *wbRig) schedule(name, expr string, mutate func(*v1.BackupScheduleSpec)) *v1.BackupSchedule {
 	s := &v1.BackupSchedule{TypeMeta: tmeta(v1.KindBackupSchedule), ObjectMeta: ordersMeta(name), Spec: v1.BackupScheduleSpec{

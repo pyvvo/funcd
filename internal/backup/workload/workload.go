@@ -108,11 +108,11 @@ type Manifest struct {
 
 // Resolve lists the members s names in ns (Decision 2), KVStores, Buckets, Lakes, SQLDatabases, Secrets of type Store
 // (ADR-0379 Decision 10), Function volumes then add-on objects: by name, the stores of the App's kv, buckets, lakes, sql
-// and secrets entries, its Functions' local volumes and its addons entries whose Addon declares a snapshot (ADR-0337 Decision 7), or the stores of the ResourceGroup and its
-// add-on objects whose Addon declares a snapshot (ADR-0333 Decision 2). In
-// each form a Bucket brings in the Lakes on its Lake prefixes as their own members, once, after the Lakes s names,
-// whichever App or ResourceGroup holds them (ADR-0312). A named member or App that does not exist is fault.NotFound
-// naming it; a scope over limits.CopyMembers is fault.Invalid naming the limit.
+// and secrets entries, its Functions' local volumes and its addons entries whose Addon declares a snapshot (ADR-0337
+// Decision 7), or the stores of the ResourceGroup and its add-on objects whose Addon declares a snapshot (ADR-0333
+// Decision 2). In each form a Bucket brings in the Lakes on its Lake prefixes as their own members, once, after the
+// Lakes s names, whichever App or ResourceGroup holds them (ADR-0312). A named member or App that does not exist is
+// fault.NotFound naming it; a scope over limits.CopyMembers is fault.Invalid naming the limit.
 func Resolve(ctx context.Context, st store.Store, ns v1.NamespaceName, s v1.BackupScope, limits Limits) ([]Member, error) {
 	const op = "workload.Resolve"
 	names := map[v1.Kind][]v1.ObjectName{
@@ -368,8 +368,9 @@ func KVPrefix(ns v1.NamespaceName, name v1.ObjectName) string {
 // Write copies ms under o.Path, then puts the manifest (Decisions 4, 5): the member kind among kinds that Serves each
 // member's kind writes its files under its own directory of the copy (ADR-0311, ADR-0333 Decision 2), a KVStore to
 // kv/<store>/, a Bucket to blob/<bucket>/, a lake to lake/<name>/<attempt>/, a SQLDatabase to sql/<name>/, a Store to
-// secret/<name>/, a Function's volume to volume/<function>/<volume>/ and an add-on object to addon/<kind>/<name>/<file>/. A member that no kind
-// serves is fault.Invalid naming its kind, before the first put; a refused IfNotExist is ErrTargetUnconditional.
+// secret/<name>/, a Function's volume to volume/<function>/<volume>/ and an add-on object to
+// addon/<kind>/<name>/<file>/. A member that no kind serves is fault.Invalid naming its kind, before the first put; a
+// refused IfNotExist is ErrTargetUnconditional.
 func Write(ctx context.Context, ns v1.NamespaceName, ms []Member, kinds []MemberKind, o Options) (Manifest, error) {
 	const op = "workload.Write"
 	served := make([]MemberKind, len(ms))

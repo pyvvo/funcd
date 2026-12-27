@@ -280,9 +280,9 @@ func TestScenarioSecretForbidLifted(t *testing.T) {
 
 // scenario: secret-missing-unchanged — a Function that binds a Secret not applied yet is held Pending, SecretNotFound,
 // as today, even with a Policy that permits its reads, until the Secret is applied; a bound Secret no forbid names,
-// deleted while a worker serves, leaves it serving, its reads refused with 403 (ADR-0379 Decision 6). That the readiness check reads no Secret
-// (ADR-0321 Decision 4) is TestCheckRead_AsksTheDecisionAlone's: here the lost binding holds the Function's next pass
-// at its start gate (docs/behavior/functions.md), so its readiness is not read again.
+// deleted while a worker serves, leaves it serving, its reads refused with 403 (ADR-0379 Decision 6). That a missing
+// Secret passes the readiness check (ADR-0321 Decision 4) is TestCheckReadAsksTheStoresState's: here the lost binding
+// holds the Function's next pass at its start gate (docs/behavior/functions.md), so its readiness is not read again.
 func TestScenarioSecretMissingUnchanged(t *testing.T) {
 	t.Parallel()
 	r, _ := newPolicyRig(t)

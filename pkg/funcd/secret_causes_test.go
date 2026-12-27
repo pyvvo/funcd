@@ -19,10 +19,10 @@ import (
 // secretBodyCap is the local API's cap on a Secret write's body, maxSecretBytes.
 const secretBodyCap = 1 << 20
 
-// secretCauseEnv runs a platform with opts whose default namespace holds the secret matrix's objects: Stores s, small and
-// unmeasured, which writer owns, small capped and unmeasured with a quota whose usage newUnmeasurableKV cannot read; config Secrets c and binary, whose value is not UTF-8 text; writer and reader
-// bind s, small and c, and denied binds s, which a Policy forbids it to read; dangling binds nope, a Secret that does
-// not exist, and binder binds binary.
+// secretCauseEnv runs a platform with opts whose default namespace holds the secret matrix's objects: Stores s, small
+// and unmeasured, which writer owns, small capped and unmeasured with a quota whose usage newUnmeasurableKV cannot read;
+// config Secrets c and binary, whose value is not UTF-8 text; writer and reader bind s, small and c, and denied binds s,
+// which a Policy forbids it to read; dangling binds nope, a Secret that does not exist, and binder binds binary.
 func secretCauseEnv(t *testing.T, opts ...funcd.Option) *causeEnv {
 	t.Helper()
 	p := answersPlatform(t, opts...)

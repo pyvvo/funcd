@@ -278,9 +278,9 @@ func appPhase(a *v1.App, latest *v1.AppRevision, vs []verdict, halt *stop, hp ho
 
 // publish writes the App's status, before any AppRevision status (ADR-0200 Decision 6), and reports whether it did:
 // a Conflict means the App changed, and its watch brings the next pass. A stopped pass, or one that leaves a Pruning
-// object, or a part that waits for a Store's key, whose write changes no object (ADR-0379 Decision 11), requeues after
-// the supervision period, since what blocks it does not requeue the App; a rollout short of
-// its deadline requeues at the deadline if that is earlier (left).
+// object or a part that waits for a Store's key, whose write changes no object (ADR-0379 Decision 11), requeues after
+// the supervision period, since what blocks it does not requeue the App; a rollout short of its deadline requeues at
+// the deadline if that is earlier (left).
 func (r *Reconciler) publish(ctx context.Context, a *v1.App, revs []*v1.AppRevision, vs []verdict, pruning []v1.AppChild, halt *stop,
 	left time.Duration, hp hookPass) (controller.Result, bool, error) {
 	var latest *v1.AppRevision

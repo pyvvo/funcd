@@ -194,3 +194,22 @@ func TestOidcSessionKeyInvalidOwned(t *testing.T) {
 		})
 	}
 }
+
+// ADR-0379 Decision 11: a sign-in reads config Secrets only, so a Store named for its client or for its session key
+// lacks the keys it looks for.
+func TestOidcReadsNoStore(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, harnessOptions{})
+	store := func(name v1.ObjectName) *v1.Secret {
+		s := secretOf(name, nil)
+		s.Spec.Type = v1.SecretTypeStore
+		return s
+	}
+	h.seed(secretOf(appSession, map[string][]byte{keySessionKey: sessionKey()}))
+	h.seed(store(appCreds))
+	h.seed(store("other-session"))
+	h.seed(providerOf(sso, h.idp.Issuer(), v1.OIDCProviderClient{CredentialsSecret: appCreds}, appSession))
+	require.Equal(t, ReasonClientSecretMissing, condition(h.pass(sso), condReady).Reason)
+	h.seed(providerOf("other", h.idp.Issuer(), v1.OIDCProviderClient{CredentialsSecret: appCreds}, "other-session"))
+	require.Equal(t, ReasonSessionSecretMissing, condition(h.pass("other"), condReady).Reason)
+}

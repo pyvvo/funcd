@@ -99,8 +99,8 @@ func (q Quarantine) settle(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// List returns every entry of the space's quarantine, its state read from its state key; one with data and no state reads
-// kept.
+// List returns every entry of the space's quarantine, its state read from its state key; one with data and no state
+// reads kept.
 func (q Quarantine) List(ctx context.Context) ([]quarantine.Entry, error) {
 	const op = "services.kv.Quarantine.List"
 	if q.r.kv == nil {
