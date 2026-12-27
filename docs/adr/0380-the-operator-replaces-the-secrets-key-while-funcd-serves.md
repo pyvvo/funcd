@@ -83,6 +83,7 @@ old copies from the database files (Risks); `funcdctl dev`, which makes its own 
 | F. Plaintext accepted whenever it is met | no key for it | a server with a key would serve a value that someone planted in its files | Rejected |
 | G. A signal or an API call that loads the new key | no restart | no configuration loads that way; the restart is the one that any change of it takes | Rejected |
 | H. A status route and command for the change | visible without the log | a too early removal is refused at the start, so nobody has to know in advance | Rejected; additive later |
+| I. The change ends without a value that does not open | one damaged value does not hold it | without the previous key a start cannot tell it from a value whose key is missing, so it would refuse | Rejected |
 
 ## Decision
 
@@ -97,40 +98,51 @@ old copies from the database files (Risks); `funcdctl dev`, which makes its own 
    A start refuses, naming the key: either one without `secrets.encryptionKeyFile`; both; a previous key that equals the
    current one; `previous.none` with an unsealed backup, `backup.encryption.none` or the KV backup's, which would carry
    plaintext. The operator writes the new key, copies it to the escrow (ADR-0204), sets both, restarts, and takes
-   `secrets.previous` out again once Decision 4 says so. Swapping the two files turns the change back, at any time.
+   `secrets.previous` out again once Decision 4 says so. Swapping the two files turns a change between two keys back, at
+   any time.
 2. **Both open, one seals.** Every write seals under the current key. A Store's value names its key by fingerprint. A
    config Secret names none, so funcd tries the current key, then the previous one: AES-GCM opens under the right one
    only. With `previous.none`, a config Secret that the current key does not open and that is a JSON object is read as it
    is, and so is a Store's value kept in plaintext. Without it, a server with a key still opens sealed values only.
-3. **The start check covers both engines.** #93's check reads each config Secret with both keys. A new one reads the frame
-   of each value under `.secret/` and `.quarantine.secret/`, since the KV engine is restored on its own. A value that needs
-   a key, or `previous.none`, that the configuration does not name refuses the start, with the fingerprint when the value
-   has one. A value that is damaged does not: its read fails, as today.
+3. **The start check covers both engines.** #93's check opens each config Secret, now with both keys, and refuses the start
+   while one opens with neither. A new one reads the frame of each Store's value, under `.secret/` and in the
+   quarantine's `…/data/`, since the KV engine is restored on its own. A frame that names a key the configuration does
+   not, or plaintext with neither `previous.none` nor a keyless server, refuses the start, naming the fingerprint and what
+   to set.
 4. **A pass seals the rest again.** Once funcd serves and is not held, and while `secrets.previous` is set, a pass goes once
    through every stored value and seals again each one that is not under the current key:
    - A config Secret: read and write in one transaction of the metastore. The object, its `resourceVersion` and the
      store's revision stay, and no event is sent, so nothing reconciles.
-   - A Store's value, quarantined or not: a read, then a write that holds only if the value is still that one (ADR-0320).
-     A workload's write in between is already under the current key. 8 run at once (NEW: `resealConcurrency`), against no
-     quota; the pass waits while the free-space floor refuses writes.
+   - A Store's value, quarantined or not, where the server seals Stores on disk: a read, then a write that holds only if
+     the value is still that one (ADR-0320). A workload's write in between is already under the current key. 8 run at once
+     (NEW: `resealConcurrency`), against no quota; the pass waits while the free-space floor refuses writes.
 
-   A pass that meets an error logs it and begins again after 1 minute (NEW: `resealRetry`). When a pass ends with none,
-   funcd logs how many values it sealed again, that nothing needs the previous key, and what to do. A start that finds
-   nothing to seal again logs the same. No progress is stored: a stop or a crash costs the next start a new pass.
+   A pass that meets an error logs it, goes on with the other values, and begins again after 1 minute (NEW:
+   `resealRetry`). When a pass ends with none, funcd logs how many values it sealed again, that nothing needs the previous
+   key, and what to do. A start that finds nothing to seal again logs the same. No progress is stored: a stop or a crash
+   costs the next start a new pass.
+
+   A Store's value that names the previous key and does not open under it was changed or moved by another hand (ADR-0379
+   Decision 4). funcd never rewrites what it cannot open: the log names its key, and the change ends once a workload
+   writes or deletes that key, its Store is deleted, or its quarantine expires.
 5. **Nothing old is written again.** The pass goes through its list once, so no write may add a value under the previous
    key behind it. The quarantine therefore copies a Store's value sealed again under the current key, both ways, in place
-   of its bytes; a namespace Restore seals under it already (ADR-0379 Decision 10). Each write of a Store's value also
-   marks the versions before it as discarded, since a KV export carries every version since its cursor.
+   of its bytes; one that does not open moves as it is. A namespace Restore seals under the current key already (ADR-0379
+   Decision 10). Each write of a Store's value also marks the versions before it as discarded, since a KV export carries
+   every version since its cursor.
 6. **A backup names the keys it needs.** A platform generation's manifest gains `previousSecretsKey` (NEW): the previous
    key's fingerprint, or `none`, when the change had not ended as the generation began. A KV base or segment gains
-   `secretsKey` and `previousSecretsKey` (NEW), by the same rule. `funcd upgrade`'s generation, written with funcd
-   stopped, names the previous key whenever it is configured. `funcdctl backup verify --escrow` looks for both.
-7. **A restore needs each named key, in either place.** `restore run` and `restore kv` go on when each key that the
-   generation, or the KV point's own manifest, names is the configured current or previous one; `none`, or a generation
-   that names no key, needs `previous.none` or a server without a key. Else they refuse before they load, naming the
-   fingerprint and the escrow file that has it. So a backup from before a change restores under the new key.
-   `restore inspect --secrets-key` takes either key that the generation names. A KV point written before this release names
-   no key; the start check answers for it.
+   `secretsKey` and `previousSecretsKey` (NEW), by the same rule. The change is one object, `Replacement`, which funcd
+   builds from the configuration before the backups; each asks it before its read begins. `funcd upgrade`'s generation,
+   written with funcd stopped, names the previous key whenever it is configured. `funcdctl backup verify --escrow` looks
+   for both.
+7. **A restore needs each named key, in either place.** `restore run` goes on when each key that the generation names is
+   the configured current or previous one. `none`, or a generation that names no key, needs `previous.none` or a server
+   without a key. `restore kv` does the same for the keys that the point's own manifest names; one that names none, from
+   before this release or from a server without a key, restores as today, and the start check answers for it. A refusal
+   comes before the load, with the fingerprint and the escrow file that has it. So a backup from before a change restores
+   under the new key. One from within a change names two, and restores under those two: let that change end, then go on to
+   a newer key. `restore inspect` takes `--secrets-key` once per key that the generation names.
 8. **When the old key may go.** The server needs it no more once Decision 4 said so. The escrow keeps it while a retained
    generation or KV point names it: `funcd restore list` gains the column `SECRETS KEY` (NEW). A namespace Backup never
    needs it (ADR-0379 Decision 10).
@@ -159,7 +171,8 @@ old copies from the database files (Risks); `funcdctl dev`, which makes its own 
 - **Result**: pass, 5,163 states, 2.9 s, FizzBee v0.5.4; wider (two of the put, delete, return and backup per run): pass,
   37,563 states, 21 s.
 - **Left to tests**: the versions that Badger keeps (`TestScenarioNoPlaintextInALaterBackup`); that a rewrite of a config
-  Secret sends no event (`TestResealChangesNoObject`).
+  Secret sends no event (`TestResealChangesNoObject`); a value that does not open, which holds the change until it is
+  written again or deleted (`TestReplacementWaitsForAValueThatDoesNotOpen`).
 
 ## Behavior rows
 
@@ -189,7 +202,8 @@ type Keys struct {
 }
 
 func (k Keys) Replacing() bool                  // Previous or PreviousNone is set
-func NewKeyring(k Keys) (store.Resealer, error) // fault.Invalid for Decision 1's rules on keys
+func (k Keys) Check(op string) error            // fault.Invalid for Decision 1's rules on keys
+func NewKeyring(k Keys) (store.Resealer, error) // of checked keys
 
 // internal/store
 // Resealer is an Encryptor that also opens what it no longer seals. Reseal is data under the current key, and false
@@ -200,7 +214,8 @@ type Resealer interface {
 }
 
 // KeyReplacer is a capability of New's Store beyond the port: it seals again each record of kind that its Resealer
-// changes, one transaction each, with no new revision and no event, and returns how many.
+// changes, one transaction each, with no new revision and no event, and returns how many. A record that does not open is
+// in the error, and the others go on.
 type KeyReplacer interface {
 	Reseal(ctx context.Context, kind v1.Kind) (int, error)
 }
@@ -212,28 +227,40 @@ DropOlder bool // no export and no compaction keeps the versions before this one
 Copy func(record string, stored []byte) ([]byte, error) // a quarantined value under its store's record; nil keeps the bytes
 
 // internal/services/secret
-func NewSealer(mode Mode, keys aesgcm.Keys) (Sealer, error)
+func NewSealer(mode Mode, keys aesgcm.Keys) (Sealer, error) // keys are used with ModeSealed only
 func (s Sealer) Reseal(record string, stored []byte) (out []byte, changed bool, err error)
-func CheckKeys(ctx context.Context, kv kvstore.KV, s Sealer) error // Decision 3 for the KV engine
+func CheckKeys(ctx context.Context, kv kvstore.KV, keys aesgcm.Keys) error // Decision 3 for the KV engine
+
+// Replacement is the change that keys describe. cmd/funcd builds it before the backups; its state is in memory.
+func NewReplacement(keys aesgcm.Keys) *Replacement
+func (r *Replacement) Pending() bool // from the start until a pass ended with no error; false when keys describe none
 
 type ReplacementDeps struct {
 	Metastore store.KeyReplacer
 	KV        kvstore.KV // with kvstore.Conditional
-	Sealer    Sealer     // whose keys say whether a change lasts
+	Stores    Sealer     // the KV engine is left out when it does not seal
 	Floor     Floor      // ADR-0296; nil never refuses
 	Hold      hold.Gate
 	Logger    *slog.Logger
 }
 
-func NewReplacement(d ReplacementDeps) *Replacement
-func (r *Replacement) Run(ctx context.Context) // Decision 4; returns once the change ended, at once without one
-func (r *Replacement) Pending() bool           // until then; Decision 6 asks it
+func (r *Replacement) Run(ctx context.Context, d ReplacementDeps) // Decision 4; returns once the change ended
 
-// pkg/funcd
+// pkg/funcd: the secrets provider runs the change that WithSecretsReplacement names; none by default
 func WithSecretStores(mode secretsvc.Mode, keys aesgcm.Keys) Option
+func WithSecretsReplacement(r *secretsvc.Replacement) Option
 
-// internal/backup: Keys gains; internal/kvstore/badger: ChainManifest and Point gain SecretsKey too
+// internal/backup: Keys gains; internal/kvstore/badger: ChainManifest and Point gain it and SecretsKey
 PreviousSecretsKey string `json:"previousSecretsKey,omitempty"` // a fingerprint, or "none"
+
+// internal/backup/envelope: Config.SecretsKey becomes SecretsKeys, and gains Pending; Sealer.Keys names the previous key
+// while Pending. The runner calls Keys as it does today, before it reads a store.
+SecretsKeys aesgcm.Keys
+Pending     func() bool // cmd/funcd: Replacement.Pending; nil, as in funcd upgrade: as long as one is configured
+func ReadSecretsKeys(cfg config.Config) (aesgcm.Keys, error) // both files; replaces ReadSecretsKey
+
+// internal/kvstore/badger: BackupConfig gains
+SecretsKeys func() backup.Keys // cmd/funcd: Sealer.Keys; asked before each export's read, never in finish; nil: none
 
 // internal/backup/escrow
 func CheckSecretsKeys(named backup.Keys, have aesgcm.Keys, dir string) error // Decision 7; replaces CheckSecretsKey
@@ -266,7 +293,9 @@ No new dependency.
 
 **Tests**: one `TestScenario…` per scenario; the keyring over the current, the previous, no key and a third one; `Reseal`
 keeps object, `resourceVersion`, revision and watch; the sealer on a quarantined record; each refusal of Decision 1; a
-manifest with and without the new fields; the check and the pass on the memory and the Badger driver.
+manifest with and without the new fields; the check and the pass on the memory and the Badger driver; the change of config
+Secrets with `kvstore.engine: memory`; a value that does not open, in a pass and in the quarantine; the KV export asks for
+its keys before its read.
 **Lane**: `secret-writer` on containerd: funcd restarts with a second key and the first as the previous one, waits for
 Decision 4's log line, restarts without the first, and both languages read back what they wrote before, during and after.
 **Done**: `scripts/agent/gate.sh` and the lane pass, and each scenario has its test.
@@ -288,8 +317,9 @@ Decision 4's log line, restarts without the first, and both languages read back 
 - **Positive**: a leaked key can be replaced, and a server that began without one can be given one, with one restart to load
   the configuration, as for any change of it, and no other interruption. ADR-0379's workaround ends.
 - **Negative**: the restart is the operator's, and a second one, whenever it suits, takes the old key out. Each start reads
-  every Store value's frame. A KV backup carries every rewritten value once more. `CheckSecretsKey` and
-  `WithSecretStores` change their signatures.
+  every Store value's frame. A KV backup carries every rewritten value once more, and the change feed (`kvstore.cdc`) a
+  put for each, as for a quarantine's copy. `CheckSecretsKey`, `ReadSecretsKey` and `WithSecretStores` change their
+  signatures.
 - **Risks accepted**: old copies, sealed under the old key or in plaintext, can stay in the database files until Badger
   compacts them, for months on a quiet server, and in backups until they expire. So a change protects what is written from
   then on: values that a leaked key, or plaintext on a lost disk, may have shown must be replaced themselves, and the guide
