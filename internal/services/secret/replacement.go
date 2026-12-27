@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 	"sync"
@@ -31,7 +32,7 @@ const (
 	resealRetry = time.Minute
 	// resealHoldPoll is how often a change that a held platform delays looks for the release.
 	resealHoldPoll = time.Second
-	// namedInLog is how many values that do not open one log line names.
+	// namedInLog is how many of the values that a pass could not move its log line names.
 	namedInLog = 5
 )
 
@@ -159,8 +160,8 @@ func (r *Replacement) Run(ctx context.Context, d ReplacementDeps) {
 	}
 }
 
-// pass seals again each stored value that the current key does not seal, and returns how many it wrote. A value that does
-// not open is in the error, and the others go on; any other error ends the pass.
+// pass seals again each stored value that the current key does not seal, and returns how many it wrote. A value that it
+// cannot move is in the error, and the others go on.
 func (r *Replacement) pass(ctx context.Context, d ReplacementDeps) (int, error) {
 	n, merr := d.Metastore.Reseal(ctx, v1.KindSecret)
 	if d.Stores.mode != ModeSealed {
@@ -170,6 +171,7 @@ func (r *Replacement) pass(ctx context.Context, d ReplacementDeps) (int, error) 
 	return n + m, errors.Join(merr, err)
 }
 
+// staleValue is a value under the previous key: where it is kept, and the record that it was sealed for.
 type staleValue struct{ key, record string }
 
 func resealStores(ctx context.Context, d ReplacementDeps) (int, error) {
@@ -188,54 +190,57 @@ func resealStores(ctx context.Context, d ReplacementDeps) (int, error) {
 		return 0, err
 	}
 	var (
-		mu     sync.Mutex
-		n      int
-		closed []string // the values that do not open
+		mu   sync.Mutex
+		n    int
+		left int      // the values that still need the previous key
+		why  []string // for the first of them
+		g    errgroup.Group
 	)
-	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(resealConcurrency)
 	for _, v := range stale {
 		g.Go(func() error {
-			opens, changed, err := resealValue(gctx, d, kv, v)
+			changed, err := resealValue(ctx, d, kv, v)
 			mu.Lock()
 			defer mu.Unlock()
 			if changed {
 				n++
 			}
-			if !opens {
-				closed = append(closed, v.key)
+			if err != nil {
+				if left++; left <= namedInLog {
+					why = append(why, fmt.Sprintf("%q: %v", v.key, err))
+				}
 			}
-			return err
+			return nil
 		})
 	}
-	if err := g.Wait(); err != nil {
-		return n, err
-	}
-	if len(closed) > 0 {
-		return n, fault.Internalf(op, "%d value(s) of Secrets of type Store do not open: each was changed or moved, and needs the previous key until it "+
-			"is written again or deleted: %s", len(closed), strings.Join(closed[:min(len(closed), namedInLog)], ", "))
+	_ = g.Wait() // each value's error is kept above
+	if left > 0 {
+		return n, fault.Internalf(op, "%d value(s) of Secrets of type Store still need the previous key: %s", left, strings.Join(why, "; "))
 	}
 	return n, nil
 }
 
+// errClosed is a value that does not open under the key that its frame names: funcd never rewrites what it cannot open.
+var errClosed = errors.New("it does not open: it was changed or moved; write it again or delete it")
+
 // resealValue seals v again if it is still what it was: a write since, by a workload, is under the current key already.
-func resealValue(ctx context.Context, d ReplacementDeps, kv kvstore.Conditional, v staleValue) (opens, changed bool, err error) {
+func resealValue(ctx context.Context, d ReplacementDeps, kv kvstore.Conditional, v staleValue) (changed bool, err error) {
 	e, found, err := kv.GetEntry(ctx, v.key)
 	if err != nil || !found {
-		return true, false, err
+		return false, err
 	}
-	out, changed, err := d.Stores.Reseal(v.record, e.Value)
+	out, stale, err := d.Stores.Reseal(v.record, e.Value)
 	if err != nil {
-		return false, false, nil //nolint:nilerr // the pass goes on with the others and names it
+		return false, errClosed
 	}
-	if !changed {
-		return true, false, nil
+	if !stale {
+		return false, nil
 	}
 	if d.Floor != nil {
 		if err := d.Floor.Check(ctx, int64(len(out))); err != nil {
-			return true, false, err
+			return false, err
 		}
 	}
 	res, err := kv.PutIf(ctx, v.key, out, kvstore.Write{IfVersion: e.Version, DropOlder: true})
-	return true, res.Done, err
+	return res.Done, err
 }

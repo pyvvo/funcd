@@ -66,9 +66,9 @@ engine restarts for it. A workload's write in the meantime is already under the 
 needs the previous key, funcd logs it, and the operator removes that key from the configuration. A stop in the middle
 loses nothing: the next start goes on.
 
-funcd refuses to start while a stored value needs a key that the configuration does not name. The message says which key
-is missing. A value that was damaged, so that no key opens it, keeps the change from ending until a workload writes or
-deletes it.
+funcd refuses to start while a stored value needs a key that the configuration does not name. The message says which
+setting to correct, and when a Store's value needs the key, it gives the key's fingerprint. A value that was damaged, so
+that no key opens it, keeps the change from ending until a workload writes or deletes it; the log names it.
 
 A change protects what is written from then on. The database files and the backups from before can still hold a value
 under the previous key, or unencrypted, until the files are compacted and the backups expire. After a key has leaked,

@@ -227,7 +227,7 @@ func (q Quarantine) copyKeys(ctx context.Context, src, dst string) error {
 		e, found, err := c.GetEntry(ctx, k)
 		if err == nil && found {
 			if e.Value, err = q.copied(k, e.Value); err == nil {
-				_, err = c.PutIf(ctx, to, e.Value, kvstore.Write{ExpiresAt: e.ExpiresAt})
+				_, err = c.PutIf(ctx, to, e.Value, kvstore.Write{ExpiresAt: e.ExpiresAt, DropOlder: q.r.space.Copy != nil})
 			}
 		}
 		if err != nil {

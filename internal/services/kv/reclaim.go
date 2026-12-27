@@ -21,7 +21,9 @@ type Space struct {
 	// Holds reports whether obj, the object of Kind and of a store's name, is such a store; nil is always. A Secret
 	// is one only with type Store (ADR-0379 Decision 9).
 	Holds func(obj v1.Object) bool
-	// Copy is stored, the value of a store's record, as the quarantine keeps or returns it; nil is as it is stored.
+	// Copy is stored, the value of a store's record, as the quarantine keeps or returns it; nil is as it is stored. A copy
+	// it makes replaces every earlier version of its key, which another key may have sealed: a move that a stop cut left
+	// one there (ADR-0380 Decision 5).
 	Copy func(record string, stored []byte) ([]byte, error)
 }
 

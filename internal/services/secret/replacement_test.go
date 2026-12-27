@@ -18,7 +18,9 @@ import (
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/backup/envelope"
+	"github.com/pyvvo/funcd/internal/blob/gocloud"
 	"github.com/pyvvo/funcd/internal/kvstore"
+	kvbadger "github.com/pyvvo/funcd/internal/kvstore/badger"
 	kvmemory "github.com/pyvvo/funcd/internal/kvstore/memory"
 	"github.com/pyvvo/funcd/internal/quota"
 	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
@@ -504,4 +506,142 @@ func TestQuarantineCopiesUnderTheCurrentKey(t *testing.T) {
 	fill(kept) // as a funcd from before the change kept them
 	require.NoError(t, reconciler.Quarantine().Return(ctx, entries[0].Ref, entries[0].Since))
 	check(".secret/team-a/gone/")
+}
+
+// cutKV is a KV engine whose drop of a prefix a stop cuts, once.
+type cutKV struct {
+	kvstore.KV
+	kvstore.Conditional
+	cut bool
+}
+
+func (c *cutKV) DropPrefix(prefix string) error {
+	if c.cut {
+		c.cut = false
+		return context.Canceled
+	}
+	return c.KV.(kvsvc.PrefixManager).DropPrefix(prefix)
+}
+
+// ADR-0380 Decision 5: Badger keeps the versions that a write replaced, and an export carries them. Once a change from no
+// key has ended, an export carries no value in plaintext, whoever sealed it again: the pass, a workload that wrote it
+// during the change, or the quarantine, which writes over the copy that a move or a return left when a stop cut it.
+func TestNoExportCarriesAValueOfBeforeTheChange(t *testing.T) {
+	t.Parallel()
+	const marker = "plaintext-marker-7f3a"
+	const goneRecord = ".secret/team-a/gone/lea"
+	reconciler := func(t *testing.T, r changeRig, kv kvsvc.PrefixManager, s secretsvc.Sealer) *secretsvc.Reconciler {
+		rec, err := secretsvc.NewReconciler(secretsvc.ReconcilerDeps{Store: r.under(t, aesgcm.Keys{}), KV: kv, Sealer: s, Now: time.Now})
+		require.NoError(t, err)
+		return rec
+	}
+	for name, during := range map[string]func(t *testing.T, r changeRig, plain, first secretsvc.Sealer){
+		"the pass": func(t *testing.T, r changeRig, plain, _ secretsvc.Sealer) {
+			require.NoError(t, secretsvc.NewEntries(r.kv, plain).Put(t.Context(), ns, "connections", "lea", []byte(marker)))
+		},
+		"a workload's write": func(t *testing.T, r changeRig, plain, first secretsvc.Sealer) {
+			require.NoError(t, secretsvc.NewEntries(r.kv, plain).Put(t.Context(), ns, "connections", "lea", []byte(marker)))
+			require.NoError(t, secretsvc.NewEntries(r.kv, first).Put(t.Context(), ns, "connections", "lea", []byte("renewed")))
+		},
+		"a move that a stop cut": func(t *testing.T, r changeRig, plain, first secretsvc.Sealer) {
+			require.NoError(t, secretsvc.NewEntries(r.kv, plain).Put(t.Context(), ns, "gone", "lea", []byte(marker)))
+			cut := &cutKV{KV: r.kv, Conditional: r.kv.(kvstore.Conditional), cut: true}
+			require.Error(t, reconciler(t, r, cut, plain).ReclaimDeleted(t.Context(), time.Now()))
+			require.NoError(t, reconciler(t, r, cut, first).ReclaimDeleted(t.Context(), time.Now()))
+		},
+		"a return that a stop cut": func(t *testing.T, r changeRig, plain, first secretsvc.Sealer) {
+			require.NoError(t, secretsvc.NewEntries(r.kv, plain).Put(t.Context(), ns, "gone", "lea", []byte(marker)))
+			cut := &cutKV{KV: r.kv, Conditional: r.kv.(kvstore.Conditional)}
+			before := reconciler(t, r, cut, plain)
+			require.NoError(t, before.ReclaimDeleted(t.Context(), time.Now()))
+			entries, err := before.Quarantine().List(t.Context())
+			require.NoError(t, err)
+			require.Len(t, entries, 1)
+			cut.cut = true
+			require.Error(t, before.Quarantine().Return(t.Context(), entries[0].Ref, entries[0].Since))
+			require.NoError(t, reconciler(t, r, cut, first).Quarantine().Return(t.Context(), entries[0].Ref, entries[0].Since))
+			stored, found, err := r.kv.Get(t.Context(), goneRecord)
+			require.NoError(t, err)
+			require.True(t, found)
+			value, err := sealerOf(t, secretsvc.ModeSealed, onlyK1()).Open(goneRecord, stored)
+			require.NoError(t, err)
+			require.Equal(t, marker, string(value))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			bucket, err := gocloud.Open(ctx, "mem://")
+			require.NoError(t, err)
+			defer func() { _ = bucket.Close() }()
+			kv, seams, err := kvbadger.OpenWithSeamsFor(t.TempDir(), bucket, kvbadger.BackupConfig{}, nil, kvbadger.CDCConfig{})
+			require.NoError(t, err)
+			r := newChangeRig(t, kv)
+			plain, first := sealerOf(t, secretsvc.ModePlain, aesgcm.Keys{}), sealerOf(t, secretsvc.ModeSealed, toK1())
+			during(t, r, plain, first)
+			change := secretsvc.NewReplacement(toK1())
+			change.Run(ctx, r.deps(t, toK1(), io.Discard))
+			require.False(t, change.Pending())
+			require.NoError(t, secretsvc.CheckKeys(ctx, kv, onlyK1()))
+
+			_, err = seams.Backup.Ship(ctx)
+			require.NoError(t, err)
+			files, err := bucket.List(ctx, "kv/base/")
+			require.NoError(t, err)
+			require.NotEmpty(t, files)
+			for _, f := range files {
+				data, err := bucket.Get(ctx, f.Key)
+				require.NoError(t, err)
+				require.NotContains(t, string(data), marker, "%s carries a value of before the change", f.Key)
+			}
+		})
+	}
+}
+
+// badBlock is a KV engine that cannot read one key.
+type badBlock struct {
+	racingKV
+	key string
+}
+
+func (b *badBlock) GetEntry(ctx context.Context, key string) (kvstore.Entry, bool, error) {
+	if key == b.key {
+		return kvstore.Entry{}, false, fault.Internalf("test", "bad block")
+	}
+	return b.racingKV.GetEntry(ctx, key)
+}
+
+// ADR-0380 Decision 4: a value that the engine cannot read is named in the log, and one pass moves all the others.
+func TestReplacementGoesOnPastAValueItCannotMove(t *testing.T) {
+	t.Parallel()
+	const values = 100
+	r := newChangeRig(t, kvmemory.New())
+	old := sealerOf(t, secretsvc.ModeSealed, onlyK1())
+	r.fill(t, onlyK1(), old)
+	for i := range values {
+		record := fmt.Sprintf(".secret/team-a/many/%03d", i)
+		stored, err := old.Seal(record, []byte("v"))
+		require.NoError(t, err)
+		require.NoError(t, r.kv.Put(t.Context(), record, stored))
+	}
+	const bad = ".secret/team-a/many/000"
+	logs := &syncBuffer{}
+	d := r.deps(t, k1ToK2(), logs)
+	d.KV = &badBlock{racingKV: racingKV{KV: r.kv}, key: bad}
+	ctx, stop := context.WithCancel(t.Context())
+	change := secretsvc.NewReplacement(k1ToK2())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		change.Run(ctx, d) // the next pass is a minute away
+	}()
+	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "keep secrets.previous") }, 10*time.Second, time.Millisecond)
+	stop()
+	<-done
+	require.True(t, change.Pending())
+	require.Contains(t, logs.String(), "1 value(s)")
+	require.Contains(t, logs.String(), bad)
+	require.Contains(t, logs.String(), "bad block")
+	require.NoError(t, r.kv.Delete(t.Context(), bad))
+	require.Len(t, r.opens(t, onlyK2()), values-1+3, "every other value moved")
 }

@@ -112,8 +112,8 @@ Keep a copy of the old key, away from the server, while `funcd restore list` sho
 those backups need it. [Secrets](../../platform/services/secrets.md#how-the-key-is-replaced) explains what a change protects, and what a
 leaked key asks for besides it.
 
-When funcd refuses to start because a stored Secret needs another key, its message names what is missing. Put the previous
-key back, and the change goes on.
+When funcd refuses to start because a stored Secret needs another key, its message says which setting to correct. Put the
+previous key back, and the change goes on.
 
 ## As a service
 
