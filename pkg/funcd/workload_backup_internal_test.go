@@ -911,7 +911,8 @@ func TestBackup_GoesOnWhenItsListingFails(t *testing.T) {
 	const head = `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>b</Name>`
 	for name, page := range map[string]func(prefix string) string{
 		"pages with no key": func(string) string {
-			return head + `<IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken></ListBucketResult>`
+			// 1 MiB each, so the listing spends its budget in a few of them: small ones take it 4,096 requests
+			return head + strings.Repeat(" ", 1<<20) + `<IsTruncated>true</IsTruncated><NextContinuationToken>t</NextContinuationToken></ListBucketResult>`
 		},
 		"more members than a copy holds": func(prefix string) string {
 			const object = `<LastModified>2026-11-04T00:00:00.000Z</LastModified><Size>1</Size></Contents>`
