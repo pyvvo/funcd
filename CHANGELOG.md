@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.59.0](https://github.com/pyvvo/funcd/compare/v0.58.1...v0.59.0) (2026-12-27)
+
+
+### ⚠ BREAKING CHANGES
+
+* **secrets:** a Secret of type Store holds what workloads write, and no workload writes a config Secret (ADR-0379) ([#1655](https://github.com/pyvvo/funcd/issues/1655))
+
+### Features
+
+* **secrets:** a Secret of type Store holds what workloads write, and no workload writes a config Secret (ADR-0379) ([#1655](https://github.com/pyvvo/funcd/issues/1655)) ([4ff3e0e](https://github.com/pyvvo/funcd/commit/4ff3e0ee0392683d2bef2c9ff4db3caac0bad7a9))
+
 ## [0.58.1](https://github.com/pyvvo/funcd/compare/v0.58.0...v0.58.1) (2026-12-26)
 
 
