@@ -430,8 +430,9 @@ and the post-hooks run, once it is current and no part is pending or lagging, an
 deadline; a timed-out upgrade is `Failed` and the previous revision stays current, with no
 automatic rollback, while the parts keep the new spec; `funcdctl app history` lists the revisions and `funcdctl app rollback` re-applies one as a new
 revision. An App can be paused for manual work and records each self-heal ([ADR-0212](docs/adr/0212-app-self-heal-and-pause.md));
-it defines its ConfigMaps under content-hashed names and declares, never holds, the Secrets it needs
-([ADR-0213](docs/adr/0213-app-config-and-secret-declarations.md)); `preApply` and `postApply` hooks call Functions of
+it defines its ConfigMaps under content-hashed names, declares, never holds, the config Secrets it needs
+([ADR-0213](docs/adr/0213-app-config-and-secret-declarations.md)) and defines the Stores its parts write
+([ADR-0379](docs/adr/0379-a-secret-of-type-store-holds-what-workloads-write.md)); `preApply` and `postApply` hooks call Functions of
 the App around each rollout ([ADR-0214](docs/adr/0214-app-hooks.md)); opt-in tests that run on demand are decided
 but deferred ([ADR-0216](docs/adr/0216-app-tests.md)); an App waits for the shared Apps it `requires` at a matching version
 ([ADR-0219](docs/adr/0219-app-requirements.md)). A client-side template renders an App from values and pinned images
@@ -919,7 +920,7 @@ Challenged list — kept, renamed, or removed with reasons:
 | `Service` | namespaced | **was missing from the draft** although central to the blueprint — declares an instance/binding of an augmenting service (kv, blob, vector, …) |
 | `EventSource` | namespaced | declarative event source/binding (the blueprint's "Event" renamed: an event is a runtime occurrence, not a declarative resource) |
 | `Config` | namespaced | non-sensitive configuration |
-| `Secret` | namespaced | sensitive configuration, encrypted at rest |
+| `Secret` | namespaced | sensitive values, encrypted at rest: configuration that people write, or with type `Store` what workloads write |
 | `Grant` | namespaced | explicit permission edge: fn→fn invoke, fn→service access, cross-namespace event flow (within-namespace service bindings are auto-granted from `Function.spec.services`) — see [Internal IAM](#internal-iam) |
 | `EgressPolicy` | namespaced | outbound allowlist (domains / CIDRs / ports) for the egress of Functions, Jobs and the add-on objects it names (ADR-0352); enforced by the network manager + egress proxy — see [Security model](#security-model) |
 | `Invocation` | namespaced, read-only | execution record (status, duration, error) with a retention policy — written by the platform, never by users |
@@ -956,8 +957,8 @@ The control-plane REST API is the single front door for *all* clients — `funcd
 unit. It is an add-on with no engine, which ships its OpenTofu runtime: an add-on can ship runtimes for Functions, Jobs
 and its own kind. Each change runs as a `JobRun` of a generic run-to-completion `Job`, which is built as a Function is:
 its runtime is a shim with its tool, funcd's own or an add-on's. A run waits for a person's approval of its preview
-unless its Job says `bypass`. A stack's outputs, plain and sensitive, reach Functions and add-on engines through a
-Secret that its Job owns, which its runs write ([ADR-0356](docs/adr/0356-a-stacks-outputs-reach-its-readers-through-the-secret-its-job-owns.md)).
+unless its Job says `bypass`. A stack's outputs, plain and sensitive, reach Functions and add-on engines through the
+Store that its Job owns, which its runs write ([ADR-0356](docs/adr/0356-a-stacks-outputs-reach-its-readers-through-the-secret-its-job-owns.md)).
 The add-on's `funcdctl infra` plugin pushes a module as an image index of one bundle per architecture, its providers
 pinned by its lock file and its contract made from its variables and outputs
 ([ADR-0355](docs/adr/0355-an-opentofu-module-is-pushed-with-its-providers-and-a-contract-from-its-variables.md)). The [design report](docs/reports/infrastack-design.md) holds the study.

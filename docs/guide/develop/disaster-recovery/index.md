@@ -120,10 +120,13 @@ Press Ctrl-C in the first terminal to stop. The Restore:
 ## Choose what a Backup copies
 
 A [`scope`](spec.md#backupschedulespecscope) takes one of three forms: name lists under `kvStores`, `buckets`,
-`lakes`, `databases` and `volumes` (a Function's local volume, as `<function>/<name>`); `app`, an App's stores and
+`lakes`, `databases`, `secrets` and `volumes` (a Function's local volume, as `<function>/<name>`); `app`, an App's stores and
 volumes; or `resourceGroup`, a resource group's stores, without volumes. funcd resolves it when each Backup starts:
 
 - A named store that does not exist fails the Backup with `MemberNotFound`.
+- `secrets` takes Secrets of type [`Store`](../services/secrets/index.md#keep-a-value-that-a-function-writes). The copy
+  holds their values, encrypted for the schedule's recipients, and a Restore encrypts them with the key of the server
+  that it runs on. No Backup copies a config Secret: keep its manifest.
 - A Bucket brings in each Lake on its prefixes as a separate member. Restoring the Bucket leaves those Lakes alone:
   name them as members too.
 - A Lake that deletes files during the copy is copied again, and fails the Backup with `LakeUnstable` after the third
@@ -228,7 +231,7 @@ place, its export), `Running` while it checks and loads, then `Succeeded` or `Fa
 | Phase or condition | Reason | Meaning |
 | --- | --- | --- |
 | Backup `Failed` | `ScheduleNotFound` | The schedule did not exist when the run started. |
-| Backup `Failed` | `MemberNotFound` | A store of the scope does not exist. The message names it. |
+| Backup `Failed` | `MemberNotFound` | A store of the scope does not exist, or `secrets` names a config Secret. The message names it. |
 | Backup `Failed` | `LakeUnstable` | A Lake deleted files during each of three copies, as [Choose what a Backup copies](#choose-what-a-backup-copies) explains. |
 | Backup `Failed` | `EngineNotReady` | The engine of a SQL database of the scope is not `Ready`. |
 | Backup `Failed` | `TargetUnconditional` | The target refuses a write only where no object exists yet, as [Data storage](#data-storage) explains. |

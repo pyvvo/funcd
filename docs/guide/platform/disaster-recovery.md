@@ -34,7 +34,7 @@ the copies with `funcdctl backup verify` from another machine.
 ![An in-place Restore first exports the namespace's stores, then checks every part and member, and fails with nothing written when a check fails. It then holds the namespace and loads each member in order. It lifts the hold on success, or fails with the hold kept](../assets/disaster-recovery-restore.drawio.svg)
 
 A BackupSchedule copies a namespace's stores on a cron `schedule`, in a `timeZone`. It copies the KVStores, Buckets,
-Lakes, SQL databases and volumes that its `scope` names, or those of an App or a ResourceGroup. Each slot makes a
+Lakes, SQL databases, Secrets of type Store and volumes that its `scope` names, or those of an App or a ResourceGroup. Each slot makes a
 Backup: a copy on the schedule's own `target`, encrypted for its `encryption.recipients`. A Backup's record is deleted
 after its `ttl`, 720 h by default. funcd does not retry a failed Backup: the next slot is the next attempt.
 

@@ -3318,7 +3318,7 @@ components:
           minimum: 0
           type: integer
         maxSize:
-          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
+          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
           pattern: ^[0-9]{1,15}((Ki|Mi|Gi|Ti)B?)?$
           patternDescription: "a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB)"
           type: string
@@ -5416,7 +5416,7 @@ components:
           minimum: 0
           type: integer
         maxSize:
-          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
+          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
           pattern: ^[0-9]{1,15}((Ki|Mi|Gi|Ti)B?)?$
           patternDescription: "a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB)"
           type: string
@@ -7725,7 +7725,7 @@ components:
           minimum: 0
           type: integer
         maxSize:
-          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
+          description: The cap on the total size held, above zero. Set maxSize or maxBytes, not both; neither means no cap. A write that would pass the cap gets 507 in a KV store, a Secret of type Store or a Bucket; a SQL execute call gets 507 once the database holds the cap.
           pattern: ^[0-9]{1,15}((Ki|Mi|Gi|Ti)B?)?$
           patternDescription: "a size: 1 to 15 digits and an optional binary unit, Ki, Mi, Gi or Ti, with or without a B (512Ki, 2GiB)"
           type: string

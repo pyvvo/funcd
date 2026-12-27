@@ -232,9 +232,9 @@ stops writing parts, `Ready` has the stop's reason in any phase.
 | `Degraded` | `HookFailed` | A post-hook call failed. The message names the hook's Function and the Invocation that records the call. Run `funcdctl app retry`. |
 | `Failed` | `HookFailed` | A pre-hook call failed the latest revision. Run `funcdctl app retry` once the hook can succeed. |
 | `Failed` | `ChildNotReady` | A part was still pending when `app.upgradeTimeout` ran out. The revision stays `Failed`, and `Ready` stays `False`, even once its parts are ready: apply a new spec, such as a fix or a rollback. |
-| `Ready` condition | `ChildNotOwned` | An object of a part's name exists, and the App does not own it, such as a store that a deleted App kept. funcd writes no part until the object is gone, or until the App names it with `ref`. |
+| `Ready` condition | `ChildNotOwned` | An object of a part's name exists, and the App does not own it, such as a store that a deleted App kept. funcd writes no part until the object is gone, or until the App names it with `ref` (for a Secret of type `Store`, an entry without `type`). |
 | `Ready` condition | `ChildInvalid` | funcd refused the write of a part, and writes no part after it. The message holds the refusal. |
-| `Ready` condition | `SecretNotFound` or `SecretKeyMissing` | A Secret that the App declares, or one of its keys, does not exist. funcd writes no part until it exists. A key of a Secret that one of the App's Jobs owns stops nothing: the parts that read it are `Lagging` until the Job writes it. |
+| `Ready` condition | `SecretNotFound` or `SecretKeyMissing` | A Secret that the App declares, or one of its keys, does not exist. funcd writes no part until it exists. A key of a Store that one of the App's Jobs owns stops nothing: the parts that read it are `Lagging` until the Job writes it. |
 | `Ready` condition | `RequirementNotMet` | An App that `spec.requires` names does not exist, is not `Ready`, or has a version out of the range. |
 | `Ready` condition | `RefNotFound` | The object that a `ref` entry names does not exist. |
 | `Paused` condition | `SpecPaused` | The App is paused, as [Changes and deletion](#changes-and-deletion) explains. |
@@ -244,7 +244,8 @@ stops writing parts, `Ready` has the stop's reason in any phase.
 `status.children` lists each part, in write order, as `Ready`, `NotStarted`, `Pending` with a reason, `Lagging` with a
 reason, or `Pruning`. A `Lagging` part waits for what funcd does not run: a stack that is not applied, such as one whose
 change waits for approval (`AwaitingApproval`), or a part that reads a key its stack's Job has not written yet
-(`SecretKeyMissing: Secret/<name> <key>`), which funcd writes once the key exists. The App's `Ready`, the switch to a new
+(`SecretKeyMissing: Secret/<name> <key>`), which funcd writes within `runtime.supervisionPeriod`, 10 seconds by default,
+once the key exists. The App's `Ready`, the switch to a new
 revision and its deadline leave a `Lagging` part out.
 [`funcdctl app history`](../../tools/funcdctl/spec.md#funcdctl-app-history) lists the revisions: `Deploying` until
 current, then `Ready`, or `Failed`. `funcdctl get apprevision <name> -n <namespace> -o json` prints a revision's
@@ -268,8 +269,8 @@ A new revision rolls out in this order:
 
 1. It waits for the Apps that `spec.requires` names, writing nothing.
 2. It calls the pre-hooks.
-3. It writes the parts in the order of `status.children`: ConfigMaps, KV stores, Buckets, SQL databases, add-on
-   objects, Functions, Jobs, Workflows, EventSources, Sensors, Routes, Sites, Lakes and BackupSchedules. An unchanged
+3. It writes the parts in the order of `status.children`: ConfigMaps, the stores (KV stores, Buckets, SQL databases and
+   [Secrets of type `Store`](../../services/secrets/index.md#declare-a-store-in-an-app)), add-on objects, Functions, Jobs, Workflows, EventSources, Sensors, Routes, Sites, Lakes and BackupSchedules. An unchanged
    part stays as it is.
 4. Once no part is pending, it becomes current, and funcd calls the post-hooks, once no part is `Lagging` or pending.
 5. Then funcd deletes the dropped parts, `Pruning` until then and while a part is `Lagging`: a dropped store whose `deletion` is `delete` goes with
@@ -287,12 +288,13 @@ ConfigMap gets a new name. funcd writes back a part that another writer changes 
 [`funcdctl app delete <app>`](../../tools/funcdctl/spec.md#funcdctl-app-delete) deletes the App and waits until its
 parts, revisions and the objects that they own are gone:
 
-- A KV store, Bucket or SQL database goes with its data when its `deletion` is `delete`, and stays when it is `retain`.
+- A KV store, Bucket, SQL database or Secret of type `Store` that the App defines goes with its data when its `deletion`
+  is `delete`, and stays when it is `retain`.
 - A Lake always goes, but its files stay when its Bucket stays.
 - A `local` volume whose `deletion` is `retain` stays with its files, without a printed line, until
   [`funcdctl volume delete`](../../tools/funcdctl/spec.md#funcdctl-volume-delete) or a Function of the same name takes
   it back with `ref`.
-- Objects named with `ref`, Secrets and Backups stay.
+- Objects named with `ref`, Secrets that the App only names and Backups stay.
 
 Delete the todo App. On a terminal the command draws each object as a row of a live box, deleted with its time,
 waiting with its reason, or kept; piped, as here, it prints a line per object:
@@ -364,7 +366,7 @@ nothing. `funcdctl dev` also stops at its start, before it serves the App, on it
   `app.lock`. A contract sits beside its build, such as `api.contract.yaml` beside `api.mjs`.
 - It drops the hooks unless `--hooks` is set. Function parts keep their own `replicas`, so a broken build shows at the
   part's first call, with 503.
-- It creates each declared Secret, unless an `--apply` file defines it, from the environment, then the `envFile` or
+- It creates each declared config Secret, unless an `--apply` file defines it, from the environment, then the `envFile` or
   `env` of [`funcdctl.config.yaml`](../../tools/funcdctl/spec.md#funcdctl-dev). `--apply` names resources, such as
   RolesAssignments, that it applies beside the App.
 - It renders and applies again within about a second after an input changes, and prints `reloaded in <duration>`; a

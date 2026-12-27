@@ -253,7 +253,7 @@ funcdctl logs identityprovider/login -n default
 | An object that runs an engine | `EngineNotReady` | The engine does not answer its readiness path yet |
 | | `AddonNotFound` | No Addon registers its kind |
 | | `ConfigInvalid`, `EnvInvalid` | Its config no longer fits the Addon's schema, or its env does not evaluate |
-| | `SecretNotFound`, `BindingResolveFailed` | A bound Secret is missing or forbidden |
+| | `SecretNotFound`, `BindingResolveFailed` | A bound Secret is missing or forbidden, or a bound Store is not `Ready` |
 | | `RuntimeUnavailable` | The server's add-on runtime runs no image, as on a process server |
 | A settings object | `Progressing` | No answer of its Function for its generation yet |
 | | `ReconcileFailed`, `NoResult` | The call failed, or its answer left the object out; the Function's own reason when it gives one |
