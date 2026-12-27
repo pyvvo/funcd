@@ -81,6 +81,28 @@ func TestEntriesOverEachDriver(t *testing.T) {
 	}
 }
 
+// failingKV is a KV engine whose reads fail as Badger's do on a broken disk.
+type failingKV struct{ kvstore.KV }
+
+func (failingKV) Get(context.Context, string) ([]byte, bool, error) {
+	return nil, false, fault.Internalf("test", "disk gone")
+}
+
+func (failingKV) List(context.Context, string) ([]string, error) {
+	return nil, fault.Internalf("test", "disk gone")
+}
+
+// ADR-0379 Decision 11: what a reader asks before it starts an engine, a key's presence and the environment, fails as
+// Unavailable when the KV engine does not read, so an engine that runs keeps what it has.
+func TestEntriesOfAFailingEngineAreUnavailable(t *testing.T) {
+	t.Parallel()
+	e := secretsvc.NewEntries(failingKV{kvmemory.New()}, sealer(t, secretsvc.ModeSealed))
+	_, err := e.Has(t.Context(), ns, "hub", "API_KEY")
+	require.Equal(t, fault.Unavailable, fault.KindOf(err), "%v", err)
+	_, err = e.Env(t.Context(), ns, "hub")
+	require.Equal(t, fault.Unavailable, fault.KindOf(err), "%v", err)
+}
+
 // scenario: values-are-sealed-on-disk — no file of the KV engine holds a value once a Secrets key is set (ADR-0379
 // Decision 4), and with the opt-in instead, one does: the test would see it.
 func TestScenarioValuesAreSealedOnDisk(t *testing.T) {
