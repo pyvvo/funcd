@@ -55,8 +55,9 @@ var (
 			v1.Duration(minSignExpiry), v1.Duration(maxSignExpiry)),
 		"Send an expiry in that range, or none for 15 minutes.")
 	ErrSecretKeyNotFound = fault.NewKnownCause(fault.NotFound, "local.secret-key-not-found",
-		"No Secret that the Function binds holds the key, or the key starts with FUNCD_.",
-		"Add the key to a Secret that the Function binds, or handle its absence.")
+		"The Secret that the call names, or else no config Secret that the Function binds, holds the key; a config Secret's "+
+			"key that starts with FUNCD_ reads so too.",
+		"Write the key first, or handle its absence.")
 	ErrSecretBodyInvalid = fault.NewKnownCause(fault.Invalid, "local.secret-body-invalid",
 		`The body of the write is not {"value": "<text>"}, as when the value is not a string.`,
 		"Write the value as a string.")

@@ -36,8 +36,8 @@ func jobAndNamesake(t *testing.T) store.Store {
 			{Name: "jobs", Owner: v1.JobOwner("tofu")}, {Name: "fns", Owner: v1.FunctionOwner("tofu")}}}},
 		&v1.Bucket{TypeMeta: tm(v1.KindBucket), ObjectMeta: meta("tf"), Spec: v1.BucketSpec{Prefixes: []v1.BucketPrefix{
 			{Name: "state", Owner: v1.JobOwner("tofu")}, {Name: "fn", Owner: v1.FunctionOwner("tofu")}}}},
-		&v1.Secret{TypeMeta: tm(v1.KindSecret), ObjectMeta: meta("creds"), Spec: v1.SecretSpec{Owner: v1.JobOwner("tofu")}},
-		&v1.Secret{TypeMeta: tm(v1.KindSecret), ObjectMeta: meta("fn-creds"), Spec: v1.SecretSpec{Owner: v1.FunctionOwner("tofu")}},
+		&v1.Secret{TypeMeta: tm(v1.KindSecret), ObjectMeta: meta("creds"), Spec: v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.JobOwner("tofu")}},
+		&v1.Secret{TypeMeta: tm(v1.KindSecret), ObjectMeta: meta("fn-creds"), Spec: v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.FunctionOwner("tofu")}},
 		&v1.SQLDatabase{TypeMeta: tm(v1.KindSQLDatabase), ObjectMeta: meta("db"), Spec: v1.SQLDatabaseSpec{Owner: v1.JobOwner("tofu")}},
 	} {
 		_, err := st.Create(context.Background(), o)

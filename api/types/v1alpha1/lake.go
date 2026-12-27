@@ -1,6 +1,7 @@
 package v1alpha1
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/pyvvo/funcd/api/fault"
@@ -174,6 +175,9 @@ func (c *Lake) Validate() error {
 	}
 	if err := c.Spec.Resources.Validate(op, "spec.resources"); err != nil {
 		return err
+	}
+	if i := slices.IndexFunc(c.Spec.SecretDeclarations, SecretDeclaration.Defines); i >= 0 {
+		return fault.Invalidf(op, "spec.secrets[%d].type: a Lake defines no Store: it only reads the Secrets it declares", i)
 	}
 	roots := rootSections{ConfigMaps: c.Spec.ConfigMaps, Buckets: c.Spec.Buckets, Secrets: c.Spec.SecretDeclarations}
 	return roots.validate(op, c.ObjectMeta)

@@ -276,11 +276,26 @@ func (r *jobRig) bucket(t *testing.T, name, prefix v1.ObjectName, owner v1.Workl
 	r.apply(t, b)
 }
 
+// secret applies Secret name holding key: a Store when it has an owner, else configuration.
 func (r *jobRig) secret(t *testing.T, name v1.ObjectName, owner v1.WorkloadRef, key, value string) {
 	t.Helper()
-	s := &v1.Secret{TypeMeta: tmeta(v1.KindSecret), ObjectMeta: v1.ObjectMeta{Name: name, Namespace: "default", ResourceGroup: "rg1"},
-		Spec: v1.SecretSpec{Owner: owner, Data: map[string][]byte{key: []byte(value)}}}
+	s := &v1.Secret{TypeMeta: tmeta(v1.KindSecret), ObjectMeta: v1.ObjectMeta{Name: name, Namespace: "default", ResourceGroup: "rg1"}}
+	if owner.IsZero() {
+		s.Spec.Data = map[string][]byte{key: []byte(value)}
+		r.apply(t, s)
+		return
+	}
+	s.Spec.Type, s.Spec.Owner = v1.SecretTypeStore, owner
 	r.apply(t, s)
+	require.NoError(t, r.p.secrets.entries.Put(context.Background(), "default", name, key, []byte(value)))
+}
+
+func (r *jobRig) entry(t *testing.T, store v1.ObjectName, key string) string {
+	t.Helper()
+	v, found, err := r.p.secrets.entries.Get(context.Background(), "default", store, key)
+	require.NoError(t, err)
+	require.True(t, found, "%s %s", store, key)
+	return string(v)
 }
 
 // tfState binds prefix state of Bucket tfstate as tf.
@@ -304,7 +319,7 @@ func TestScenarioJobWritesAsItself(t *testing.T) {
 	require.Contains(t, got[0].Error, "403", "the Function of the Job's name is not its owner")
 }
 
-// scenario: job-writes-its-secret — a run writes the Secret that the Job owns, and gets 403 on the one that Function
+// scenario: job-writes-its-secret — a run writes the Store that the Job owns, and gets 403 on the one that Function
 // tofu owns; Function tofu gets 403 on the Job's (ADR-0351 Decision 3, ADR-0327).
 func TestScenarioJobWritesItsSecret(t *testing.T) {
 	t.Parallel()
@@ -322,8 +337,8 @@ func TestScenarioJobWritesItsSecret(t *testing.T) {
 	require.Contains(t, got[1].Error, "403", "the run writes no Secret its namesake owns")
 	got = r.call(t, jobOp{"op": "secret.put", "alias": "creds", "key": "TOKEN", "value": "x"})
 	require.Contains(t, got[0].Error, "403", "the Function of the Job's name writes no Secret the Job owns")
-	require.Equal(t, "t2", string(r.get(t, v1.KindSecret, "creds").(*v1.Secret).Spec.Data["TOKEN"]))
-	require.Equal(t, "f1", string(r.get(t, v1.KindSecret, "fn-creds").(*v1.Secret).Spec.Data["TOKEN"]))
+	require.Equal(t, "t2", r.entry(t, "creds", "TOKEN"))
+	require.Equal(t, "f1", r.entry(t, "fn-creds", "TOKEN"))
 }
 
 // scenario: job-policy-forbid — under a Policy that forbids secret::read to Job::"default/tofu", the run's

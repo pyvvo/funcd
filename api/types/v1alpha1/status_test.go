@@ -97,8 +97,8 @@ func TestScenario_GenericStatusWriteback(t *testing.T) {
 		t.Error("ConfigMap should NOT implement StatusObject")
 	}
 
-	// All four pure-data/policy kinds must not implement StatusObject
-	pureKinds := []Kind{KindConfigMap, KindSecret, KindGrant, KindEgressPolicy}
+	// All three pure-data/policy kinds must not implement StatusObject
+	pureKinds := []Kind{KindConfigMap, KindGrant, KindEgressPolicy}
 	for _, k := range pureKinds {
 		o, ok := NewObject(k)
 		if !ok {

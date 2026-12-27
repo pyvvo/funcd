@@ -39,6 +39,7 @@ func notNames() map[string]string {
 		"spec.blob.events[].name": "an event of this EventSource", "spec.sql.events[].name": "an event of this EventSource",
 		"spec.owner.name": "the workload the store serves", "spec.prefixes[].owner.name": "the workload the prefix serves",
 		"spec.tables[].owner.name": "the workload the table serves", "spec.credentialSecretName": "the Secret the client writes",
+		"spec.secrets[].owner.name": "the workload the Store serves",
 	}
 }
 
@@ -203,7 +204,7 @@ func kindOfField(field string) v1.Kind {
 		{"links[].target", v1.KindFunction}, {"function.ref", v1.KindFunction}, {"functions[].ref", v1.KindFunction},
 		{".function", v1.KindFunction}, {"job[].job", v1.KindJob}, {"config[]", v1.KindConfigMap},
 		{"configMaps[].ref", v1.KindConfigMap}, {"configMap", v1.KindConfigMap}, {"secret[]", v1.KindSecret},
-		{"secrets[].name", v1.KindSecret}, {"credentialsSecret", v1.KindSecret}, {"provider", v1.KindOIDCProvider}, {"client", v1.KindOIDCClient},
+		{"secrets[].name", v1.KindSecret}, {"scope.secrets[]", v1.KindSecret}, {"credentialsSecret", v1.KindSecret}, {"provider", v1.KindOIDCProvider}, {"client", v1.KindOIDCClient},
 		{".site", v1.KindSite}, {".source", v1.KindEventSource}, {"workflow.ref", v1.KindWorkflow},
 		{".workflow", v1.KindWorkflow}, {"scope.app", v1.KindApp},
 	} {

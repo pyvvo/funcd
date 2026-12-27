@@ -71,14 +71,14 @@ func TestGrantRoundtrip(t *testing.T) {
 // scenario (types): KVStore default caps — 0 ⇒ defaults (1 MiB / 1 KiB), explicit values honored.
 func TestKVStoreEffectiveCaps(t *testing.T) {
 	zero := KVStoreSpec{}
-	if got := zero.EffectiveMaxValueBytes(); got != DefaultMaxValueBytes {
+	if got := zero.Quota.EffectiveMaxValueBytes(); got != DefaultMaxValueBytes {
 		t.Errorf("default maxValueBytes = %d, want %d", got, DefaultMaxValueBytes)
 	}
-	if got := zero.EffectiveMaxKeyBytes(); got != DefaultMaxKeyBytes {
+	if got := zero.Quota.EffectiveMaxKeyBytes(); got != DefaultMaxKeyBytes {
 		t.Errorf("default maxKeyBytes = %d, want %d", got, DefaultMaxKeyBytes)
 	}
 	set := KVStoreSpec{Quota: KVStoreQuota{MaxValueBytes: 7, MaxKeyBytes: 3}}
-	if set.EffectiveMaxValueBytes() != 7 || set.EffectiveMaxKeyBytes() != 3 {
+	if set.Quota.EffectiveMaxValueBytes() != 7 || set.Quota.EffectiveMaxKeyBytes() != 3 {
 		t.Errorf("explicit caps not honored: %+v", set)
 	}
 }

@@ -9,6 +9,9 @@
   1's "registered by `WithSecrets` like `WithSQL`" and `WithSecrets` in its Contracts: the secrets provider serves the
   `secret` facet.
 - **Superseded in part by**: [ADR-0321](0321-cedar-decides-each-secret-a-workload-reads.md) (2026-11-11) — the Constraints' "No new Cedar action"; Decision 2's "under the namespace identity", since each read asks `secret::read` per bound Secret as the Function; the Consequences' "no Policy revokes a single Secret"; and scenario `secret-denied`'s namespace-wide premise.
+- **Superseded in part by**: [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) (2026-12-27) —
+  Decisions 2 and 3 (a read may name one Secret, one that names none reads the config Secrets alone, and the start check
+  reads no entry of a Store)
 - **Date**: 2026-10-19
 - **Deciders**: green-0-rabbit
 - **Tags**: secrets, shim, ctx, local-api, security

@@ -291,6 +291,9 @@ func (p *Platform) quarantineStores() []quarantine.Store {
 	if p.kv.reconciler != nil {
 		stores = append(stores, p.kv.reconciler.Quarantine())
 	}
+	if p.secrets.stores != nil {
+		stores = append(stores, p.secrets.stores.Quarantine())
+	}
 	if p.sql.reconciler != nil {
 		stores = append(stores, p.sql.reconciler.Quarantine())
 	}
@@ -405,6 +408,10 @@ func (h holdPlatform) ReturnQuarantined(ctx context.Context, r hold.QuarantineRe
 		if h.p.kv.reconciler != nil {
 			ret = h.p.kv.reconciler.Quarantine()
 		}
+	case v1.KindSecret:
+		if h.p.secrets.stores != nil {
+			ret = h.p.secrets.stores.Quarantine()
+		}
 	case v1.KindBucket:
 		ret = bucketQuarantine{shared: h.p.cfg.blob, store: h.p.cfg.store}
 	case v1.KindFunction:
@@ -415,7 +422,7 @@ func (h holdPlatform) ReturnQuarantined(ctx context.Context, r hold.QuarantineRe
 			ret, _ = h.p.fnReconciler.Quarantine().(quarantine.Returner)
 		}
 	default:
-		return fault.Invalidf(op, "kind %q: the quarantine returns KVStore, Bucket and Function volume data", r.Kind)
+		return fault.Invalidf(op, "kind %q: the quarantine returns KVStore, Bucket, Secret of type Store and Function volume data", r.Kind)
 	}
 	if r.Kind != v1.KindFunction && r.Volume != "" {
 		return fault.Invalidf(op, "volume %q applies to kind Function", r.Volume)
@@ -423,11 +430,15 @@ func (h holdPlatform) ReturnQuarantined(ctx context.Context, r hold.QuarantineRe
 	if ret == nil {
 		return fault.Unavailablef(op, "no %s quarantine on this daemon", r.Kind)
 	}
-	if _, err := h.p.cfg.store.Get(ctx, r.Kind.GVK(), r.Namespace, r.Name); err != nil {
+	obj, err := h.p.cfg.store.Get(ctx, r.Kind.GVK(), r.Namespace, r.Name)
+	if err != nil {
 		if fault.KindOf(err) == fault.NotFound {
 			return fault.Conflictf(op, "%s %s/%s does not exist: apply it again, then return its data", r.Kind, r.Namespace, r.Name)
 		}
 		return err
+	}
+	if s, ok := obj.(*v1.Secret); ok && !s.IsStore() {
+		return fault.Conflictf(op, "Secret %s/%s holds configuration: apply it with spec.type: Store, then return its data", r.Namespace, r.Name)
 	}
 	var since time.Time
 	if r.Since != nil {

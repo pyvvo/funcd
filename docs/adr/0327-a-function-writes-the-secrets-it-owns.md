@@ -6,6 +6,10 @@
 - **Superseded in part by**: [ADR-0328](0328-the-typescript-secret-client-deletes-with-del.md) (2026-11-13) — Decision 5's TypeScript `delete` and its other mentions: TypeScript deletes with `ctx.secret.del(binding, key)`, as its KV and Blob clients; Python keeps `delete`.
 - **Superseded in part by**: [ADR-0351](0351-a-jobs-worker-reaches-the-platform-as-the-job-its-own-principal.md)
   (2026-11-23) — a Secret's owner names its kind, as a `WorkloadRef` (Decision 3).
+- **Superseded in part by**: [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) (2026-12-27) —
+  Decisions 1 to 3 (a config Secret has no owner and no writers, whatever a role grants), 4 (a write is one KV write of
+  a Store, with no attempts and no 409, and a missing Secret is 403) and 7 (an apply erases no entry, and readiness also
+  asks the Store's state)
 - **Date**: 2026-11-13
 - **Deciders**: green-0-rabbit
 - **Tags**: secrets, authorization, cedar, roles, local-api, shims

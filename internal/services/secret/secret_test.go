@@ -3,8 +3,8 @@ package secret_test
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,264 +12,305 @@ import (
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/auth"
+	"github.com/pyvvo/funcd/internal/kvstore"
+	kvmemory "github.com/pyvvo/funcd/internal/kvstore/memory"
+	"github.com/pyvvo/funcd/internal/platform/clock"
+	"github.com/pyvvo/funcd/internal/quota"
+	"github.com/pyvvo/funcd/internal/secrets"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/store/memory"
 )
 
-// recordingResolver answers every Secret with one key, allows every write, and records the principal each call carries.
+const ns = v1.NamespaceName("team-a")
+
+// recordingResolver answers every config Secret with one key, allows every call unless deny is set, and records the
+// principal each one carries.
 type recordingResolver struct {
 	mu         sync.Mutex
 	principals []*auth.EntityRef
+	deny       error
 }
 
-func (r *recordingResolver) record(p *auth.EntityRef) {
+func (r *recordingResolver) record(p *auth.EntityRef) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.principals = append(r.principals, p)
+	return r.deny
 }
 
 func (r *recordingResolver) ResolveEnv(_ context.Context, id auth.Identity, _ v1.NamespaceName, names []string) (map[string]string, error) {
-	r.record(id.Principal)
 	out := map[string]string{}
 	for _, n := range names {
 		out[n] = "v"
 	}
-	return out, nil
+	return out, r.record(id.Principal)
 }
 
 func (r *recordingResolver) CheckRead(_ context.Context, id auth.Identity, _ v1.NamespaceName, _ string) error {
-	r.record(id.Principal)
-	return nil
+	return r.record(id.Principal)
 }
 
 func (r *recordingResolver) CheckWrite(_ context.Context, id auth.Identity, _ v1.NamespaceName, _ string) error {
-	r.record(id.Principal)
-	return nil
+	return r.record(id.Principal)
 }
 
-// ownerResolver decides a write as the PDP does, from the stored Secret's owner at decision time, and runs after once,
-// when it first allows: the moment between a write's decision and its update.
-type ownerResolver struct {
-	recordingResolver
-	st    store.Store
-	after func()
-	once  sync.Once
-}
-
-func (r *ownerResolver) CheckWrite(ctx context.Context, id auth.Identity, ns v1.NamespaceName, name string) error {
-	obj, err := r.st.Get(ctx, v1.KindSecret.GVK(), ns, v1.ObjectName(name))
-	if err != nil {
-		return err
-	}
-	if o := obj.(*v1.Secret).Spec.Owner; o.Kind != id.Principal.Type || o.Name != id.Principal.Name {
-		return fault.Forbiddenf("ownerResolver", "write secret %q denied: not its owner", name)
-	}
-	if r.after != nil {
-		r.once.Do(r.after)
-	}
-	return nil
-}
-
-// conflictStore answers Conflict to every Secret update and counts them.
-type conflictStore struct {
-	store.Store
-	updates atomic.Int32
-}
-
-func (s *conflictStore) Update(ctx context.Context, obj v1.Object) (v1.Object, error) {
-	if obj.GroupVersionKind().Kind == v1.KindSecret {
-		s.updates.Add(1)
-		return nil, fault.Conflictf("conflictStore", "resourceVersion mismatch")
-	}
-	return s.Store.Update(ctx, obj)
-}
-
-// writeStore holds Secret oauth (TOKEN t1), owned by refresher, and Functions refresher and api, which bind it, and
-// stranger, which binds nothing, all in team-a.
-func writeStore(t *testing.T) store.Store {
-	t.Helper()
-	ctx := context.Background()
-	st := store.New(memory.New())
+func secret(name v1.ObjectName, spec v1.SecretSpec) *v1.Secret {
 	obj, _ := v1.NewObject(v1.KindSecret)
 	sec := obj.(*v1.Secret)
-	sec.Name, sec.Namespace, sec.ResourceGroup = "oauth", "team-a", "rg1"
-	sec.Spec.Owner = v1.FunctionOwner("refresher")
-	sec.Spec.Data = map[string][]byte{"TOKEN": []byte("t1")}
-	_, err := st.Create(ctx, sec)
-	require.NoError(t, err)
-	for _, n := range []v1.ObjectName{"refresher", "api", "stranger"} {
-		obj, _ := v1.NewObject(v1.KindFunction)
-		fn := obj.(*v1.Function)
-		fn.Name, fn.Namespace, fn.ResourceGroup = n, "team-a", "rg1"
-		fn.Spec.Runtime, fn.Spec.Handler, fn.Spec.Image = "nodejs22", "handle", "file:///unused.mjs"
-		if n != "stranger" {
-			fn.Spec.Bindings.Secret = []v1.ObjectName{"oauth"}
-		}
-		_, err := st.Create(ctx, fn)
+	sec.Name, sec.Namespace, sec.ResourceGroup, sec.Spec = name, ns, "rg1", spec
+	return sec
+}
+
+// newStore holds, in team-a, Store connections, owned by connect, config Secret bank-api (API_KEY k, FUNCD_X x), and
+// Functions connect and sync, which bind both, dangling, which binds a Secret that does not exist, and stranger, which
+// binds nothing.
+func newStore(t *testing.T, quota v1.KVStoreQuota) store.Store {
+	t.Helper()
+	st := store.New(memory.New())
+	create := func(o v1.Object) {
+		_, err := st.Create(t.Context(), o)
 		require.NoError(t, err)
+	}
+	create(secret("connections", v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.FunctionOwner("connect"), Quota: quota}))
+	create(secret("bank-api", v1.SecretSpec{Data: map[string][]byte{"API_KEY": []byte("k"), "FUNCD_X": []byte("x")}}))
+	for name, bound := range map[v1.ObjectName][]v1.ObjectName{"connect": {"connections", "bank-api"},
+		"sync": {"connections", "bank-api"}, "dangling": {"nope"}, "stranger": nil} {
+		create(function(name, bound))
 	}
 	return st
 }
 
-func facade(t *testing.T, st store.Store, res secretsvc.Resolver) *secretsvc.Facade {
-	t.Helper()
-	f, err := secretsvc.NewFacade(secretsvc.Deps{Store: st, Resolver: res})
-	require.NoError(t, err)
-	return f
-}
-
-func data(t *testing.T, st store.Store) map[string][]byte {
-	t.Helper()
-	obj, err := st.Get(context.Background(), v1.KindSecret.GVK(), "team-a", "oauth")
-	require.NoError(t, err)
-	return obj.(*v1.Secret).Spec.Data
-}
-
-// The facade reads, and answers the readiness check, as the calling Function (ADR-0321 Decisions 3 and 4).
-func TestFacadeAsksAsTheCallingFunction(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	st := store.New(memory.New())
+func function(name v1.ObjectName, bound []v1.ObjectName) *v1.Function {
 	obj, _ := v1.NewObject(v1.KindFunction)
 	fn := obj.(*v1.Function)
-	fn.Name, fn.Namespace, fn.ResourceGroup = "reports", "team-a", "rg1"
+	fn.Name, fn.Namespace, fn.ResourceGroup = name, ns, "rg1"
 	fn.Spec.Runtime, fn.Spec.Handler, fn.Spec.Image = "nodejs22", "handle", "file:///unused.mjs"
-	fn.Spec.Bindings.Secret = []v1.ObjectName{"api-keys"}
-	_, err := st.Create(ctx, fn)
-	require.NoError(t, err)
-	res := &recordingResolver{}
-	f := facade(t, st, res)
+	fn.Spec.Bindings.Secret = bound
+	return fn
+}
 
-	keys, err := f.List(ctx, "team-a", v1.FunctionOwner("reports"))
+type rig struct {
+	*secretsvc.Facade
+	st  store.Store
+	kv  kvstore.KV
+	res *recordingResolver
+}
+
+func newRig(t *testing.T, mode secretsvc.Mode, chk quota.Checker, q v1.KVStoreQuota) rig {
+	t.Helper()
+	r := rig{st: newStore(t, q), kv: kvmemory.New(), res: &recordingResolver{}}
+	var err error
+	r.Facade, err = secretsvc.NewFacade(secretsvc.Deps{Store: r.st, Resolver: r.res, Entries: secretsvc.NewEntries(r.kv, sealer(t, mode)), KV: r.kv, Quota: chk})
 	require.NoError(t, err)
-	require.Equal(t, []string{"api-keys"}, keys)
-	require.NoError(t, f.CheckRead(ctx, "team-a", v1.FunctionOwner("reports"), "api-keys"))
-	want := &auth.EntityRef{Type: v1.KindFunction, Namespace: "team-a", Name: "reports"}
-	require.Equal(t, []*auth.EntityRef{want, want}, res.principals)
+	return r
+}
+
+func cause(t *testing.T, want *fault.KnownCause, err error, msg string) {
+	t.Helper()
+	require.ErrorIs(t, err, want, "%s: %v", msg, err)
+}
+
+// The facade reads the config Secrets, and answers the readiness check, as the calling Function (ADR-0321 Decisions 3
+// and 4).
+func TestFacadeAsksAsTheCallingFunction(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, secretsvc.ModeMemory, nil, v1.KVStoreQuota{})
+	keys, err := r.List(t.Context(), ns, v1.FunctionOwner("sync"))
+	require.NoError(t, err)
+	require.Equal(t, []string{"bank-api", "connections"}, keys)
+	require.NoError(t, r.CheckRead(t.Context(), ns, v1.FunctionOwner("sync"), "bank-api"))
+	want := &auth.EntityRef{Type: v1.KindFunction, Namespace: ns, Name: "sync"}
+	require.Equal(t, []*auth.EntityRef{want, want}, r.res.principals)
 }
 
 // ADR-0351 Decision 2: a Job's worker reads and writes the Secrets the Job binds, asked as the Job, never those of the
 // Function of its name nor as it; a caller of another kind is refused.
 func TestFacadeAsksAsTheCallingJob(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	st := writeStore(t)
+	r := newRig(t, secretsvc.ModeMemory, nil, v1.KVStoreQuota{})
 	obj, _ := v1.NewObject(v1.KindJob)
 	job := obj.(*v1.Job)
-	job.Name, job.Namespace, job.ResourceGroup = "refresher", "team-a", "rg1"
+	job.Name, job.Namespace, job.ResourceGroup = "connect", ns, "rg1"
 	job.Spec.Runtime, job.Spec.Handler, job.Spec.Image = "nodejs22", "handle", "file:///unused.mjs"
 	job.Spec.Bindings.Secret = []v1.ObjectName{"job-keys"}
-	_, err := st.Create(ctx, job)
+	_, err := r.st.Create(t.Context(), job)
 	require.NoError(t, err)
-	res := &recordingResolver{}
-	f := facade(t, st, res)
 
-	keys, err := f.List(ctx, "team-a", v1.JobOwner("refresher"))
+	keys, err := r.List(t.Context(), ns, v1.JobOwner("connect"))
 	require.NoError(t, err)
 	require.Equal(t, []string{"job-keys"}, keys)
-	keys, err = f.List(ctx, "team-a", v1.FunctionOwner("refresher"))
-	require.NoError(t, err)
-	require.Equal(t, []string{"oauth"}, keys)
-	err = f.Put(ctx, "team-a", v1.JobOwner("refresher"), "oauth", "TOKEN", "x")
-	require.Equal(t, fault.Forbidden, fault.KindOf(err), "the Function's Secret is not the Job's: %v", err)
-	require.Equal(t, map[string][]byte{"TOKEN": []byte("t1")}, data(t, st))
-	require.Equal(t, []*auth.EntityRef{{Type: v1.KindJob, Namespace: "team-a", Name: "refresher"},
-		{Type: v1.KindFunction, Namespace: "team-a", Name: "refresher"}}, res.principals)
-
-	_, err = f.List(ctx, "team-a", v1.LakeOwner("refresher"))
+	cause(t, secrets.ErrNoBinding, r.Put(t.Context(), ns, v1.JobOwner("connect"), "connections", "a", "x"), "the Function's Store is not the Job's")
+	require.Equal(t, []*auth.EntityRef{{Type: v1.KindJob, Namespace: ns, Name: "connect"}}, r.res.principals)
+	_, err = r.List(t.Context(), ns, v1.LakeOwner("connect"))
 	require.Equal(t, fault.Forbidden, fault.KindOf(err), "a caller of another kind: %v", err)
 }
 
-// A write sets or removes one key of a Secret the caller binds, asked as the calling Function (ADR-0327 Decision 4); a
-// delete of a missing key is no error, and another Secret is Forbidden before any read of it.
-func TestFacadeWritesOneKeyAsTheCallingFunction(t *testing.T) {
+// scenario: store-entry-round-trip — the owner puts a key with a slash, and another Function's next read of the named
+// Store returns it, lists it by prefix, and finds nothing without naming the Store; the Store's object does not change
+// (ADR-0379 Decisions 3 and 6). Each call asks as its caller, and an unbound Secret is refused before any decision.
+func TestScenarioStoreEntryRoundTrip(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	st := writeStore(t)
-	res := &recordingResolver{}
-	f := facade(t, st, res)
+	r := newRig(t, secretsvc.ModeMemory, nil, v1.KVStoreQuota{})
+	ctx, connect, sync := t.Context(), v1.FunctionOwner("connect"), v1.FunctionOwner("sync")
+	before, err := r.st.Get(ctx, v1.KindSecret.GVK(), ns, "connections")
+	require.NoError(t, err)
 
-	require.NoError(t, f.Put(ctx, "team-a", v1.FunctionOwner("refresher"), "oauth", "REFRESH", "r1"))
-	require.Equal(t, map[string][]byte{"TOKEN": []byte("t1"), "REFRESH": []byte("r1")}, data(t, st))
-	require.NoError(t, f.Delete(ctx, "team-a", v1.FunctionOwner("refresher"), "oauth", "TOKEN"))
-	require.NoError(t, f.Delete(ctx, "team-a", v1.FunctionOwner("refresher"), "oauth", "TOKEN"), "a missing key's delete")
-	require.Equal(t, map[string][]byte{"REFRESH": []byte("r1")}, data(t, st))
-	want := &auth.EntityRef{Type: v1.KindFunction, Namespace: "team-a", Name: "refresher"}
-	require.Equal(t, []*auth.EntityRef{want, want, want}, res.principals)
+	require.NoError(t, r.Put(ctx, ns, connect, "connections", "lea/drive/s42", "t1"))
+	require.NoError(t, r.Put(ctx, ns, connect, "connections", "max/mail/s7", "t2"))
+	v, found, err := r.GetFrom(ctx, ns, sync, "connections", "lea/drive/s42")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "t1", v)
+	keys, err := r.ListFrom(ctx, ns, sync, "connections", "lea/")
+	require.NoError(t, err)
+	require.Equal(t, []string{"lea/drive/s42"}, keys)
+	_, found, err = r.Get(ctx, ns, sync, "lea/drive/s42")
+	require.NoError(t, err)
+	require.False(t, found, "a read that names no Secret opens no Store")
 
-	err := f.Put(ctx, "team-a", v1.FunctionOwner("stranger"), "oauth", "TOKEN", "x")
-	require.Equal(t, fault.Forbidden, fault.KindOf(err), "a Secret the caller does not bind: %v", err)
-	require.Len(t, res.principals, 3, "an unbound Secret is refused before any decision")
+	require.NoError(t, r.Delete(ctx, ns, connect, "connections", "lea/drive/s42"))
+	require.NoError(t, r.Delete(ctx, ns, connect, "connections", "lea/drive/s42"), "a missing key's delete")
+	_, found, err = r.GetFrom(ctx, ns, sync, "connections", "lea/drive/s42")
+	require.NoError(t, err)
+	require.False(t, found)
+
+	after, err := r.st.Get(ctx, v1.KindSecret.GVK(), ns, "connections")
+	require.NoError(t, err)
+	require.Equal(t, before, after, "a write changes no object")
+	asked := len(r.res.principals)
+	cause(t, secrets.ErrNoBinding, r.Put(ctx, ns, v1.FunctionOwner("stranger"), "connections", "a", "x"), "a Secret the caller does not bind")
+	require.Len(t, r.res.principals, asked, "an unbound Secret is refused before any decision")
 }
 
-// scenario: secret-concurrent-writes — two writers of different keys of one Secret both keep their key: a write that
-// loses the race to the other's update starts over from a fresh read (ADR-0327 Decision 4). Under eight racing writers a
-// write may end in 409 after its 5 attempts; one acknowledged stays, and one refused wrote nothing.
-//
-// oracle: docs/design/secret/key-write.fizz#AckedWritesStay
-func TestScenarioSecretConcurrentWrites(t *testing.T) {
+// scenario: config-secret-refuses-a-write — a config Secret takes no workload's write, whatever the PDP allows, and is
+// read by name but for a FUNCD_ key (ADR-0379 Decisions 2 and 6).
+func TestScenarioConfigSecretRefusesAWrite(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	st := writeStore(t)
-	other := facade(t, st, &recordingResolver{})
-	res := &ownerResolver{st: st}
-	res.after = func() { require.NoError(t, other.Put(ctx, "team-a", v1.FunctionOwner("api"), "oauth", "OTHER", "o1")) }
-	require.NoError(t, facade(t, st, res).Put(ctx, "team-a", v1.FunctionOwner("refresher"), "oauth", "TOKEN", "t2"))
-	require.Equal(t, map[string][]byte{"TOKEN": []byte("t2"), "OTHER": []byte("o1")}, data(t, st), "both writes stay")
+	r := newRig(t, secretsvc.ModeMemory, nil, v1.KVStoreQuota{})
+	ctx, connect := t.Context(), v1.FunctionOwner("connect")
+	cause(t, secrets.ErrConfigReadOnly, r.Put(ctx, ns, connect, "bank-api", "API_KEY", "x"), "put")
+	cause(t, secrets.ErrConfigReadOnly, r.Delete(ctx, ns, connect, "bank-api", "API_KEY"), "delete")
+	v, found, err := r.GetFrom(ctx, ns, connect, "bank-api", "API_KEY")
+	require.NoError(t, err)
+	require.True(t, found)
+	require.Equal(t, "k", v)
+	_, found, err = r.GetFrom(ctx, ns, connect, "bank-api", "FUNCD_X")
+	require.NoError(t, err)
+	require.False(t, found, "a FUNCD_ key reads as missing")
+	keys, err := r.ListFrom(ctx, ns, connect, "bank-api", "")
+	require.NoError(t, err)
+	require.Equal(t, []string{"API_KEY"}, keys)
+	keys, err = r.ListFrom(ctx, ns, connect, "bank-api", "Z")
+	require.NoError(t, err)
+	require.Equal(t, []string{}, keys, "never nil")
+}
 
-	f := facade(t, st, &recordingResolver{})
-	errs := make([]error, 8)
+// scenario: missing-is-not-failed — only a key that does not exist is found false: a missing caller, a missing Secret, a
+// denied read, and a server that takes no value each fail (ADR-0379 Decisions 5 and 6).
+func TestScenarioMissingIsNotFailed(t *testing.T) {
+	t.Parallel()
+	calls := func(r rig, fn v1.ObjectName, binding string) map[string]error {
+		ctx, who := t.Context(), v1.FunctionOwner(fn)
+		_, _, get := r.GetFrom(ctx, ns, who, binding, "a")
+		_, list := r.ListFrom(ctx, ns, who, binding, "")
+		return map[string]error{"get": get, "list": list, "put": r.Put(ctx, ns, who, binding, "a", "v"), "delete": r.Delete(ctx, ns, who, binding, "a")}
+	}
+	r := newRig(t, secretsvc.ModeMemory, nil, v1.KVStoreQuota{})
+	for verb, err := range calls(r, "connect", "connections") {
+		require.NoError(t, err, verb)
+	}
+	for verb, err := range calls(r, "ghost", "connections") {
+		cause(t, secrets.ErrCallerMissing, err, verb)
+	}
+	for verb, err := range calls(r, "dangling", "nope") {
+		cause(t, secrets.ErrSecretMissing, err, verb)
+	}
+	r.res.deny = secrets.ErrReadDenied.Errorf("test", "denied")
+	for verb, err := range calls(r, "connect", "connections") {
+		cause(t, secrets.ErrReadDenied, err, verb)
+	}
+	for mode, reason := range map[secretsvc.Mode]string{secretsvc.ModeNoKey: "EncryptionKeyMissing", secretsvc.ModeKVInMemory: "KVInMemory"} {
+		for verb, err := range calls(newRig(t, mode, nil, v1.KVStoreQuota{}), "connect", "connections") {
+			cause(t, secrets.ErrStoreNotReady, err, verb)
+			require.ErrorContains(t, err, reason, verb)
+		}
+	}
+	for _, c := range []*fault.KnownCause{secrets.ErrCallerMissing, secrets.ErrSecretMissing, secrets.ErrNoBinding, secrets.ErrConfigReadOnly} {
+		require.Equal(t, fault.Forbidden, fault.KindOf(c.Errorf("test", "x")), "404 is only a key that does not exist")
+	}
+}
+
+// Every one of many writes at once stays: a put is one write of the KV engine (ADR-0379 Decision 3).
+func TestStoreTakesWritesAtOnce(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, secretsvc.ModeSealed, nil, v1.KVStoreQuota{})
+	const writers = 20
+	errs := make([]error, writers)
 	var wg sync.WaitGroup
 	for i := range errs {
-		wg.Go(func() { errs[i] = f.Put(ctx, "team-a", v1.FunctionOwner("api"), "oauth", fmt.Sprintf("K%d", i), "v") })
+		wg.Go(func() {
+			errs[i] = r.Put(t.Context(), ns, v1.FunctionOwner("connect"), "connections", fmt.Sprintf("s%02d", i), "v")
+		})
 	}
 	wg.Wait()
-	got := data(t, st)
 	for i, err := range errs {
-		key := fmt.Sprintf("K%d", i)
-		if err != nil {
-			require.Equal(t, fault.Conflict, fault.KindOf(err), "%s: %v", key, err)
-			require.NotContains(t, got, key, "a refused write wrote nothing")
-			continue
-		}
-		require.Equal(t, "v", string(got[key]), "an acknowledged %s stays", key)
+		require.NoError(t, err, "%d", i)
 	}
+	keys, err := r.ListFrom(t.Context(), ns, v1.FunctionOwner("sync"), "connections", "")
+	require.NoError(t, err)
+	require.Len(t, keys, writers)
 }
 
-// A write decides after its read, and lands only on the version it read: an owner removed between the decision and the
-// update makes the update conflict, and the next attempt's decision refuses it (ADR-0327 Decision 4).
-//
-// oracle: docs/design/secret/key-write.fizz#OnlyWritersWrite
-func TestSecretWriteDecidesAfterItsRead(t *testing.T) {
+// A Store has a KVStore's caps on a key and a value, and its quota, which counts what the KV engine keeps (ADR-0379
+// Decision 7); a value is text.
+func TestStoreCapsAndQuota(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	st := writeStore(t)
-	res := &ownerResolver{st: st}
-	res.after = func() {
-		obj, err := st.Get(ctx, v1.KindSecret.GVK(), "team-a", "oauth")
-		require.NoError(t, err)
-		sec := obj.(*v1.Secret)
-		sec.Spec.Owner = v1.WorkloadRef{}
-		sec.Spec.Data = map[string][]byte{"TOKEN": []byte("applied")}
-		_, err = st.Update(ctx, sec)
-		require.NoError(t, err)
+	kv := kvmemory.New()
+	st := newStore(t, v1.KVStoreQuota{SizeQuota: v1.SizeQuota{MaxBytes: 300}, MaxKeyBytes: 8, MaxValueBytes: 100})
+	book := quota.NewBook(clock.System(), nil)
+	book.Register(v1.KindSecret, quota.Source{
+		Limit: func(context.Context, quota.Subject) (int64, bool, error) { return 300, true, nil },
+		Measure: func(ctx context.Context, s quota.Subject) (int64, error) {
+			return kv.(kvstore.Usager).Usage(ctx, secretsvc.Stores.Prefix(s.Namespace, s.Name))
+		},
+	})
+	f, err := secretsvc.NewFacade(secretsvc.Deps{Store: st, Resolver: &recordingResolver{}, Entries: secretsvc.NewEntries(kv, sealer(t, secretsvc.ModeSealed)), KV: kv, Quota: book})
+	require.NoError(t, err)
+	put := func(key, value string) error {
+		return f.Put(t.Context(), ns, v1.FunctionOwner("connect"), "connections", key, value)
 	}
-	err := facade(t, st, res).Put(ctx, "team-a", v1.FunctionOwner("refresher"), "oauth", "TOKEN", "t2")
-	require.Equal(t, fault.Forbidden, fault.KindOf(err), "%v", err)
-	require.Equal(t, map[string][]byte{"TOKEN": []byte("applied")}, data(t, st), "the former owner wrote nothing")
+	cause(t, kvstore.ErrKeyOverCap, put("123456789", "v"), "a key of 9 bytes")
+	cause(t, kvstore.ErrValueOverCap, put("a", strings.Repeat("v", 101)), "a value of 101 bytes")
+	cause(t, secrets.ErrValueNotText, put("a", "v\x00"), "a NUL")
+	cause(t, secrets.ErrValueNotText, put("a", "\xff"), "not UTF-8")
+	require.NoError(t, put("a", strings.Repeat("v", 100)))
+	require.NoError(t, put("a", strings.Repeat("w", 100)), "a value replaces its own size")
+	cause(t, quota.ErrExceeded, put("b", strings.Repeat("v", 100)), "over 300 bytes in all")
+	require.NoError(t, f.Delete(t.Context(), ns, v1.FunctionOwner("connect"), "connections", "a"))
+	require.NoError(t, put("b", strings.Repeat("v", 100)), "a delete makes room")
 }
 
-// A write gives up after its 5 attempts with a Conflict, and changes nothing (ADR-0327 Decision 4).
-//
-// oracle: docs/design/secret/key-write.fizz#AttemptsAreBounded
-// oracle: docs/design/secret/key-write.fizz#WritesEnd
-func TestSecretWriteGivesUpAfterItsAttempts(t *testing.T) {
+// The readiness check finds a bound Store not ready until its status is, with the reason; a config Secret and a missing
+// one pass, as before (ADR-0379 Decision 11).
+func TestCheckReadAsksTheStoresState(t *testing.T) {
 	t.Parallel()
-	inner := writeStore(t)
-	cs := &conflictStore{Store: inner}
-	err := facade(t, cs, &recordingResolver{}).Put(context.Background(), "team-a", v1.FunctionOwner("refresher"), "oauth", "TOKEN", "t2")
-	require.Equal(t, fault.Conflict, fault.KindOf(err), "%v", err)
-	require.Equal(t, int32(5), cs.updates.Load(), "the ADR's 5 attempts in all")
-	require.Equal(t, map[string][]byte{"TOKEN": []byte("t1")}, data(t, inner))
+	r := newRig(t, secretsvc.ModeMemory, nil, v1.KVStoreQuota{})
+	check := func(name string) error { return r.CheckRead(t.Context(), ns, v1.FunctionOwner("sync"), name) }
+	require.NoError(t, check("bank-api"))
+	require.NoError(t, check("nope"))
+	cause(t, secrets.ErrStoreNotReady, check("connections"), "no status yet")
+
+	obj, err := r.st.Get(t.Context(), v1.KindSecret.GVK(), ns, "connections")
+	require.NoError(t, err)
+	sec := obj.(*v1.Secret)
+	sec.Status.Conditions.Set(v1.Condition{Type: "Ready", Status: v1.ConditionFalse, Reason: "KVInMemory", Message: "set kvstore.engine: badger"})
+	obj, err = r.st.Update(t.Context(), sec)
+	require.NoError(t, err)
+	require.ErrorContains(t, check("connections"), "set kvstore.engine: badger")
+	sec = obj.(*v1.Secret)
+	sec.Status.Conditions.Set(v1.Condition{Type: "Ready", Status: v1.ConditionTrue})
+	_, err = r.st.Update(t.Context(), sec)
+	require.NoError(t, err)
+	require.NoError(t, check("connections"))
 }

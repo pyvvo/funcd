@@ -407,14 +407,14 @@ func serveDependencies(w http.ResponseWriter, r *http.Request, caller Ref, deps 
 	_ = json.NewEncoder(w).Encode(report)
 }
 
-// opaqueKeys keeps http.ServeMux from cleaning a KV or blob key: the shims send a key's "/" separators
+// opaqueKeys keeps http.ServeMux from cleaning a KV, blob or Secret key: the shims may send a key's "/" separators
 // raw, and ServeMux redirects a path with an empty or dot segment ("/kv/b/a//b", "/kv/b/..") before any
 // handler runs (issue #100). Keys are opaque strings, so the key part of the path is escaped into one
 // canonical segment, which the {key...} wildcard unescapes back verbatim.
 func opaqueKeys(mux http.Handler) http.Handler {
 	keyEscaper := strings.NewReplacer("/", "%2F", ".", "%2E")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		for _, route := range []string{"/kv/", "/blob/"} {
+		for _, route := range []string{"/kv/", "/blob/", "/secret/"} {
 			rest, ok := strings.CutPrefix(r.URL.EscapedPath(), route)
 			if !ok {
 				continue

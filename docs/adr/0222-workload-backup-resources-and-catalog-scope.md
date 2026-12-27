@@ -13,6 +13,8 @@
   Decision 2 (a Bucket brings in its Lakes), Decision 4's `blob/<bucket>/` line ("every object"), and Decision 7's
   `BucketPurger.Purge` in a Restore and `Format`: a Bucket's copy leaves its Lakes to their own members.
 - **Superseded in part by**: [ADR-0337](0337-an-app-template-carries-its-add-on.md) (2026-11-22) — Decision 2 (`scope.app` collects the App's add-on parts).
+- **Superseded in part by**: [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) (2026-12-27) —
+  Decision 2 (a scope names Stores, and an App or a resource group brings its own)
 - **Date**: 2026-10-10
 - **Deciders**: green-0-rabbit
 - **Tags**: backup, restore, disaster-recovery, kvstore, blob, catalog, rbac, app

@@ -124,12 +124,13 @@ This page lists the spec and status fields of App and AppRevision, each with its
 | Field | Type and limits | Description |
 | --- | --- | --- |
 | `addons` | array of string values, each a DNS-1123 label | Add-on objects of the namespace to copy, by name, whatever their kind, each once: each copy is the newest snapshot that the object's engine wrote under its Addon's snapshot.path, copied as it is. An object whose Addon declares no snapshot, or whose engine has written none yet, fails the Backup with reason NoSnapshot. |
-| `app` | string, a DNS-1123 label | An App of the namespace: each Backup copies the stores of its kv, buckets, lakes and sql entries, ref entries included, and the local volumes of the Functions it declares. Set it alone, with no other scope field. |
+| `app` | string, a DNS-1123 label | An App of the namespace: each Backup copies the stores of its kv, buckets, lakes and sql entries, ref entries included, the Secrets of type Store that its secrets entries define or declare, and the local volumes of the Functions it declares. Set it alone, with no other scope field. |
 | `buckets` | array of string values, each a DNS-1123 label | Buckets of the namespace to copy, by name, each once. A Bucket's copy holds none of the data of the Lakes located on its prefixes: each of them is copied as a member of its own. |
 | `databases` | array of string values, each a DNS-1123 label | SQLDatabases of the namespace to copy, by name, each once. A database whose engine is not Ready fails the Backup with reason EngineNotReady. |
 | `kvStores` | array of string values, each a DNS-1123 label | KVStores of the namespace to copy, by name, each once. |
 | `lakes` | array of string values, each a DNS-1123 label | Lakes of the namespace to copy, by name, each once. A Lake located on a prefix of a listed Bucket is copied without being named here. A Lake that deletes files during each of a run's copies, as a busy one may, fails the Backup with reason LakeUnstable, and so does a Bucket that brings it in. |
-| `resourceGroup` | string, a DNS-1123 label | A resource group of the namespace: each Backup copies its KVStores, Buckets, Lakes and SQLDatabases, and its add-on objects whose Addon declares a snapshot, but not its Functions' local volumes. Set it alone, with no other scope field. |
+| `resourceGroup` | string, a DNS-1123 label | A resource group of the namespace: each Backup copies its KVStores, Buckets, Lakes, SQLDatabases and Secrets of type Store, and its add-on objects whose Addon declares a snapshot, but not its Functions' local volumes. Set it alone, with no other scope field. |
+| `secrets` | array of string values, each a DNS-1123 label | Secrets of type Store of the namespace to copy, by name, each once: the copy holds the values, encrypted to the schedule's recipients like every member. A Secret of type Opaque is copied by no schedule and fails the Backup with reason MemberNotFound. |
 | `volumes` | array of string values | Local volumes of the namespace's Functions to copy, each as &lt;function&gt;/&lt;name&gt;, both DNS-1123 labels, and listed once. A volume is read live, file by file, so its copy is not a single point in time. |
 
 ### `App.spec.backupSchedules[].target`
@@ -422,9 +423,13 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.functions[].pooling`
 
@@ -444,9 +449,13 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.functions[].sql[]`
 
@@ -577,17 +586,25 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.jobs[].secrets[]`
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.jobs[].sql[]`
 
@@ -646,9 +663,13 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.oidcClients[]`
 
@@ -710,9 +731,13 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.sensors[]`
 
@@ -905,9 +930,13 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.workflows[].pooling`
 
@@ -921,9 +950,13 @@ This page lists the spec and status fields of App and AppRevision, each with its
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`App.spec.buckets[].prefixes[].owner`](#appspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`App.spec.functions[].kv[].quota`](#appspecfunctionskvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `App.spec.workflows[].sql[]`
 

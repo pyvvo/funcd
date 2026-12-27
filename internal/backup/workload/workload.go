@@ -106,9 +106,9 @@ type Manifest struct {
 	Recipients []string     `json:"recipients,omitempty"`
 }
 
-// Resolve lists the members s names in ns (Decision 2), KVStores, Buckets, Lakes, SQLDatabases, Function volumes then
-// add-on objects: by name, the stores of the App's kv, buckets, lakes and sql entries, its Functions' local volumes and
-// its addons entries whose Addon declares a snapshot (ADR-0337 Decision 7), or the stores of the ResourceGroup and its
+// Resolve lists the members s names in ns (Decision 2), KVStores, Buckets, Lakes, SQLDatabases, Secrets of type Store
+// (ADR-0379 Decision 10), Function volumes then add-on objects: by name, the stores of the App's kv, buckets, lakes, sql
+// and secrets entries, its Functions' local volumes and its addons entries whose Addon declares a snapshot (ADR-0337 Decision 7), or the stores of the ResourceGroup and its
 // add-on objects whose Addon declares a snapshot (ADR-0333 Decision 2). In
 // each form a Bucket brings in the Lakes on its Lake prefixes as their own members, once, after the Lakes s names,
 // whichever App or ResourceGroup holds them (ADR-0312). A named member or App that does not exist is fault.NotFound
@@ -117,6 +117,7 @@ func Resolve(ctx context.Context, st store.Store, ns v1.NamespaceName, s v1.Back
 	const op = "workload.Resolve"
 	names := map[v1.Kind][]v1.ObjectName{
 		v1.KindKVStore: s.KVStores, v1.KindBucket: s.Buckets, v1.KindLake: s.Lakes, v1.KindSQLDatabase: s.Databases,
+		v1.KindSecret: s.Secrets,
 	}
 	var parts []v1.ObjectName // the App's add-on parts, kept when their Addon declares a snapshot
 	switch {
@@ -139,6 +140,15 @@ func Resolve(ctx context.Context, st store.Store, ns v1.NamespaceName, s v1.Back
 		for _, e := range a.Spec.SQL {
 			names[v1.KindSQLDatabase] = append(names[v1.KindSQLDatabase], cmp.Or(e.Name, e.Ref))
 		}
+		for _, d := range a.Spec.Secrets {
+			ok, err := isStore(ctx, st, ns, d)
+			if err != nil {
+				return nil, fault.Wrapf(err, fault.KindOf(err), op, "Secret %s/%s", ns, d.Name)
+			}
+			if ok {
+				names[v1.KindSecret] = append(names[v1.KindSecret], d.Name)
+			}
+		}
 		for _, f := range a.Spec.Functions {
 			for _, v := range f.Volumes {
 				if f.Name != "" && v.Type == v1.VolumeLocal {
@@ -157,7 +167,7 @@ func Resolve(ctx context.Context, st store.Store, ns v1.NamespaceName, s v1.Back
 				return nil, fault.Wrapf(err, fault.KindOf(err), op, "list %s in %q", k, ns)
 			}
 			for _, o := range l.Items {
-				if o.GetResourceGroup() == s.ResourceGroup {
+				if o.GetResourceGroup() == s.ResourceGroup && holdsStore(o) == nil {
 					names[k] = append(names[k], o.GetName())
 				}
 			}
@@ -169,6 +179,9 @@ func Resolve(ctx context.Context, st store.Store, ns v1.NamespaceName, s v1.Back
 	for _, k := range memberKinds() {
 		for _, n := range names[k] {
 			obj, err := read(k, n)
+			if err == nil {
+				err = holdsStore(obj)
+			}
 			if err != nil {
 				return nil, fault.Wrapf(err, fault.KindOf(err), op, "member %s/%s", k, n)
 			}
@@ -330,8 +343,21 @@ func addonMembers(ctx context.Context, st store.Store, ns v1.NamespaceName, s v1
 	return out, nil
 }
 
+// isStore reports whether an App's secrets entry is a Store: one it defines, or a declared Secret that is one, as a ref
+// names a KVStore. A declared Secret that does not exist is not known to be one.
+func isStore(ctx context.Context, st store.Store, ns v1.NamespaceName, d v1.SecretDeclaration) (bool, error) {
+	if d.Defines() {
+		return true, nil
+	}
+	obj, err := st.Get(ctx, v1.KindSecret.GVK(), ns, d.Name)
+	if fault.KindOf(err) == fault.NotFound {
+		return false, nil
+	}
+	return err == nil && holdsStore(obj) == nil, err
+}
+
 func memberKinds() []v1.Kind {
-	return []v1.Kind{v1.KindKVStore, v1.KindBucket, v1.KindLake, v1.KindSQLDatabase}
+	return []v1.Kind{v1.KindKVStore, v1.KindBucket, v1.KindLake, v1.KindSQLDatabase, v1.KindSecret}
 }
 
 // KVPrefix is a KVStore's key prefix in the KV substrate, <ns>/<store>/ (ADR-0072).
@@ -341,8 +367,8 @@ func KVPrefix(ns v1.NamespaceName, name v1.ObjectName) string {
 
 // Write copies ms under o.Path, then puts the manifest (Decisions 4, 5): the member kind among kinds that Serves each
 // member's kind writes its files under its own directory of the copy (ADR-0311, ADR-0333 Decision 2), a KVStore to
-// kv/<store>/, a Bucket to blob/<bucket>/, a lake to lake/<name>/<attempt>/, a SQLDatabase to sql/<name>/, a Function's
-// volume to volume/<function>/<volume>/ and an add-on object to addon/<kind>/<name>/<file>/. A member that no kind
+// kv/<store>/, a Bucket to blob/<bucket>/, a lake to lake/<name>/<attempt>/, a SQLDatabase to sql/<name>/, a Store to
+// secret/<name>/, a Function's volume to volume/<function>/<volume>/ and an add-on object to addon/<kind>/<name>/<file>/. A member that no kind
 // serves is fault.Invalid naming its kind, before the first put; a refused IfNotExist is ErrTargetUnconditional.
 func Write(ctx context.Context, ns v1.NamespaceName, ms []Member, kinds []MemberKind, o Options) (Manifest, error) {
 	const op = "workload.Write"

@@ -1044,7 +1044,8 @@ func (a *cli) deleteApp(ctx context.Context, c *sdk.Client, ns v1.NamespaceName,
 	return nil
 }
 
-// ownStores are the App's kv, buckets and sql entries that it declares by name; a ref store is not the App's.
+// ownStores are the stores the App defines by name in its kv, buckets, sql and secrets entries; a ref store is not the
+// App's, nor is a Secret it only declares.
 func ownStores(app *v1.App) []v1.ObjectRef {
 	var stores []v1.ObjectRef
 	for _, e := range app.Spec.KV {
@@ -1060,6 +1061,11 @@ func ownStores(app *v1.App) []v1.ObjectRef {
 	for _, e := range app.Spec.SQL {
 		if e.Ref == "" {
 			stores = append(stores, v1.ObjectRef{Kind: v1.KindSQLDatabase, Namespace: app.Namespace, Name: e.Name})
+		}
+	}
+	for _, d := range app.Spec.Secrets {
+		if d.Defines() {
+			stores = append(stores, v1.ObjectRef{Kind: v1.KindSecret, Namespace: app.Namespace, Name: d.Name})
 		}
 	}
 	return stores

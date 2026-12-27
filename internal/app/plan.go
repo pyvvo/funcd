@@ -4,6 +4,7 @@ import (
 	"context"
 
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	"github.com/pyvvo/funcd/internal/ownedstore"
 	"github.com/pyvvo/funcd/internal/store"
 )
 
@@ -13,8 +14,10 @@ type Planner struct {
 	reader
 }
 
-// NewPlanner builds the Planner over st.
-func NewPlanner(st store.Store) *Planner { return &Planner{reader: reader{store: st}} }
+// NewPlanner builds the Planner over st, with keys as Deps.StoreKeys.
+func NewPlanner(st store.Store, keys ownedstore.StoreKeys) *Planner {
+	return &Planner{reader: reader{store: st, keys: keys}}
+}
 
 // PlanApp plans a, the admitted object of a dry-run write, whose UID is the stored App's or empty for a create. The
 // revision is the one the stamp would name. A namesake held by another owner stops it: the plan lists only that

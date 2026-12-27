@@ -105,10 +105,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 	// the same fail-closed posture the Function secret gate uses (ADR-0057).
 	env, berr := r.engineEnv(ctx, cs)
 	if berr != nil {
+		// A Store that cannot be read for now stops no engine that runs (ADR-0379 Decision 11): a later pass reads it.
+		if fault.KindOf(berr) == fault.Unavailable && cs.Status.Phase == v1.PhaseReady {
+			r.logger.WarnContext(ctx, "a bound Store cannot be read; the Lake's engine keeps its environment", "lake",
+				string(cs.Namespace)+"/"+string(cs.Name), "error", berr)
+			return controller.Result{RequeueAfter: r.referentPoll}, nil
+		}
 		// No ConfigMap, Secret or Policy event reconciles a Lake, so a binding applied later, or a forbid lifted
 		// (ADR-0321 Decision 5), is found only by a requeue.
 		var requeue time.Duration
-		if k := fault.KindOf(berr); k == fault.NotFound || k == fault.Forbidden {
+		if k := fault.KindOf(berr); k == fault.NotFound || k == fault.Forbidden || k == fault.Unavailable {
 			requeue = r.referentPoll
 		}
 		return r.holdNotReady(ctx, cs, "BindingResolveFailed", berr.Error(), requeue)

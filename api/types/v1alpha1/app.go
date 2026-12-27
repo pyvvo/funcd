@@ -240,12 +240,28 @@ type ConfigMapEntry struct {
 	ConfigMapSpec `json:",inline"`
 }
 
-// SecretDeclaration declares a Secret of the namespace that a resource or its parts name, and the keys they read (ADR-0213
-// Decision 6, ADR-0248 Decision 6). No resource ever holds, writes or owns the Secret.
+// SecretDeclaration is a secrets entry. With no type it declares a Secret of the namespace that a resource or its parts
+// name, and the keys they read (ADR-0213 Decision 6, ADR-0248 Decision 6): the resource neither writes nor owns it. With
+// type Store it defines the Store, as a kv entry defines a KVStore (ADR-0379 Decision 8).
 type SecretDeclaration struct {
 	Name        ObjectName `json:"name"`
 	Description string     `json:"description,omitempty"`
-	Keys        []string   `json:"keys"`
+	// Keys may be empty: then only the Secret must exist.
+	Keys []string `json:"keys,omitempty"`
+	// Type is Store in an entry that defines one, else empty; the fields below apply to such an entry only.
+	Type  SecretType  `json:"type,omitempty"`
+	Owner WorkloadRef `json:"owner,omitzero"`
+	// Deletion is retain (or empty, the default: the Store and its entries outlive the resource) or delete.
+	Deletion DeletionPolicy `json:"deletion,omitempty"`
+	Quota    KVStoreQuota   `json:"quota,omitzero"`
+}
+
+// Defines reports whether d defines a Store, rather than declaring a Secret that exists.
+func (d SecretDeclaration) Defines() bool { return d.Type == SecretTypeStore }
+
+// StoreSpec is the spec of the Store d defines.
+func (d SecretDeclaration) StoreSpec() SecretSpec {
+	return SecretSpec{Type: SecretTypeStore, Owner: d.Owner, Quota: d.Quota}
 }
 
 // AppConfigMapName is the stored name of a configMaps entry the App defines (ADR-0213 Decision 2): "<name>-" and 10 hex
@@ -265,24 +281,35 @@ func (ConfigMapEntry) Schema(r huma.Registry) *huma.Schema {
 	return s
 }
 
-// Schema is closed: name and at least one key, each an env-var name; description is free text (ADR-0213 Decision 6).
-func (SecretDeclaration) Schema(huma.Registry) *huma.Schema {
-	one := 1
+// Schema is closed: a name, the keys read, each an env-var name, a free description (ADR-0213 Decision 6), and the
+// fields of an entry that defines a Store (ADR-0379 Decision 8).
+func (SecretDeclaration) Schema(r huma.Registry) *huma.Schema {
 	name := dnsLabelSchema()
-	name.Description = "The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it."
+	name.Description = "The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines."
+	field := func(t reflect.Type, description string) *huma.Schema {
+		s := *r.Schema(t, true, "")
+		s.Description = description
+		return &s
+	}
 	return &huma.Schema{
 		Type: huma.TypeObject,
 		Properties: map[string]*huma.Schema{
 			"name":        name,
 			"description": {Type: huma.TypeString, Description: "What the Secret is for, for the installer who provides it."},
 			"keys": {
-				Type:        huma.TypeArray,
-				Description: "The keys read from the Secret: its data must hold each of them.",
-				MinItems:    &one,
-				Items:       &huma.Schema{Type: huma.TypeString, Pattern: envName.String()},
+				Type: huma.TypeArray,
+				Description: "The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. " +
+					"An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them.",
+				Items: &huma.Schema{Type: huma.TypeString, Pattern: envName.String()},
 			},
+			"type": {Type: huma.TypeString, Enum: []any{string(SecretTypeStore)},
+				Description: "Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists."},
+			"owner": field(reflect.TypeFor[WorkloadRef](), "Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. "+
+				"In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step."),
+			"deletion": field(reflect.TypeFor[DeletionPolicy](), "Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them."),
+			"quota":    field(reflect.TypeFor[KVStoreQuota](), "Only with type Store: caps on the Store's total size, on each value and on each key."),
 		},
-		Required:             []string{"name", "keys"},
+		Required:             []string{"name"},
 		AdditionalProperties: false,
 	}
 }
@@ -741,9 +768,13 @@ func (a *App) validateHooks(op string) error {
 	return nil
 }
 
-// validateSecrets refuses a secrets entry whose name is not a DNS label or repeats another's, or whose keys are empty,
-// repeat a key or hold one that is not an env-var name (ADR-0213 Decision 6).
-func (a *App) validateSecrets(op string) error { return validateSecretDeclarations(op, a.Spec.Secrets) }
+// validateSecrets checks the secrets entries (ADR-0213 Decision 6). Only an App's may define a Store with keys, which
+// the parts that name it wait for: those of a Store that one of the App's Jobs owns (ADR-0379 Decision 8).
+func (a *App) validateSecrets(op string) error {
+	return validateSecretDeclarations(op, a.Spec.Secrets, func(owner WorkloadRef) bool {
+		return owner.Kind == KindJob && slices.ContainsFunc(a.Spec.Jobs, func(j AppJob) bool { return cmp.Or(j.Name, j.Ref) == owner.Name })
+	})
+}
 
 // validateWriters refuses two writers of one object, since they would overwrite each other (Decision 3, amended in
 // place for #924): an entry named like an object another part's reconciler writes, a Site's Route (<site>) and a
@@ -830,6 +861,7 @@ func (a *App) entries() []appEntry {
 		out = append(out, newEntry("sql", i, entryHead{e.Name, e.Ref, e.Deletion}, e.SQLDatabaseSpec,
 			&SQLDatabase{TypeMeta: typeMetaFor(KindSQLDatabase), ObjectMeta: meta(e.Name), Spec: e.SQLDatabaseSpec}))
 	}
+	out = append(out, storeEntries(s.Secrets, meta)...)
 	for i, e := range s.OIDCClients {
 		out = append(out, newEntry("oidcClients", i, entryHead{Name: e.Name, Ref: e.Ref}, e.OIDCClientSpec,
 			&OIDCClient{TypeMeta: typeMetaFor(KindOIDCClient), ObjectMeta: meta(e.Name), Spec: e.OIDCClientSpec}))
@@ -1014,7 +1046,7 @@ type entryHead struct {
 // partSpec is the spec of a kind that has a section.
 type partSpec interface {
 	ConfigMapSpec | KVStoreSpec | BucketSpec | FunctionSpec | JobSpec | WorkflowSpec | EventSourceSpec | SensorSpec |
-		RouteSpec | SiteSpec | LakeSpec | BackupScheduleSpec | SQLDatabaseSpec | AddonObjectSpec | OIDCClientSpec
+		RouteSpec | SiteSpec | LakeSpec | BackupScheduleSpec | SQLDatabaseSpec | AddonObjectSpec | OIDCClientSpec | SecretSpec
 }
 
 // marshalEntry writes an entry's head, then its spec's fields only when the spec is set: a ref entry goes out as

@@ -215,7 +215,8 @@ func (g grantedWriters) SecretWriters(_ context.Context, ns v1.NamespaceName, se
 	return out
 }
 
-// writeMeta is newSecretMeta with Secret oauth, owned by checkout, and Secret plain, owned by no one.
+// writeMeta is newSecretMeta with Store oauth, owned by checkout, Store plain, owned by no one, and config Secret old,
+// whose stored owner checkout predates ADR-0379.
 func writeMeta() secretMeta {
 	m := newSecretMeta()
 	sec := func(name, owner v1.ObjectName) *v1.Secret {
@@ -223,9 +224,10 @@ func writeMeta() secretMeta {
 		if owner != "" {
 			o = v1.FunctionOwner(owner)
 		}
-		return &v1.Secret{ObjectMeta: v1.ObjectMeta{Name: name, Namespace: "default", ResourceGroup: "rg1"}, Spec: v1.SecretSpec{Owner: o}}
+		return &v1.Secret{ObjectMeta: v1.ObjectMeta{Name: name, Namespace: "default", ResourceGroup: "rg1"}, Spec: v1.SecretSpec{Type: v1.SecretTypeStore, Owner: o}}
 	}
-	m.secrets = map[v1.ObjectName]*v1.Secret{"oauth": sec("oauth", "checkout"), "plain": sec("plain", "")}
+	m.secrets = map[v1.ObjectName]*v1.Secret{"oauth": sec("oauth", "checkout"), "plain": sec("plain", ""), "old": sec("old", "checkout")}
+	m.secrets["old"].Spec.Type = ""
 	return m
 }
 
@@ -247,12 +249,13 @@ func secretWrite(t *testing.T, a auth.Authorizer, principal *auth.EntityRef, sec
 	return authorize(t, a, principal, auth.ActionSecretWrite, &auth.EntityRef{Type: v1.KindSecret, Namespace: "default", Name: secret})
 }
 
-// secret::write is permitted only to the Secret's writers, its owner and the writer-role grants, as kv::write is; a
-// Secret with neither, or a missing one, has none; a Policy forbid revokes a write (ADR-0327 Decision 1).
+// secret::write is permitted only to a Store's writers, its owner and the writer-role grants, as kv::write is; a Store
+// with neither, a missing Secret and a config Secret, whatever its stored owner or a grant says, have none; a Policy
+// forbid revokes a write (ADR-0327 Decision 1, ADR-0379 Decision 2).
 func TestSecretCapability_OnlyWritersWrite(t *testing.T) {
 	t.Parallel()
 	m := writeMeta()
-	a := secretWriteDriver(t, m, grantedWriters{"oauth": {"reports"}})
+	a := secretWriteDriver(t, m, grantedWriters{"oauth": {"reports"}, "old": {"reports"}})
 	require.True(t, secretWrite(t, a, fnPrincipal("default", "checkout"), "oauth").Allowed, "the owner")
 	require.True(t, secretWrite(t, a, fnPrincipal("default", "reports"), "oauth").Allowed, "a writer-role grant")
 	d := secretWrite(t, a, fnPrincipal("default", "stranger"), "oauth")
@@ -260,6 +263,8 @@ func TestSecretCapability_OnlyWritersWrite(t *testing.T) {
 	require.Contains(t, d.Reason, "builtin/secret-single-writer")
 	require.False(t, secretWrite(t, a, fnPrincipal("default", "checkout"), "plain").Allowed, "no owner and no grant")
 	require.False(t, secretWrite(t, a, fnPrincipal("default", "checkout"), "gone").Allowed, "a missing Secret")
+	require.False(t, secretWrite(t, a, fnPrincipal("default", "checkout"), "old").Allowed, "a config Secret's stored owner")
+	require.False(t, secretWrite(t, a, fnPrincipal("default", "reports"), "old").Allowed, "a writer-role grant on a config Secret")
 	require.False(t, secretWrite(t, a, lakeRef("lake"), "quack").Allowed, "a Lake owns no Secret")
 	require.True(t, secretRead(t, a, fnPrincipal("default", "checkout"), "api-keys").Allowed, "reads stay the binding's")
 

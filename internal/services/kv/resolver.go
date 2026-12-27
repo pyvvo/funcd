@@ -112,8 +112,8 @@ func (m *metaResolver) Resolve(ctx context.Context, ns v1.NamespaceName, fn v1.W
 		Store:         bind.Store,
 		Table:         bind.Table,
 		Owner:         owner,
-		MaxValueBytes: ks.Spec.EffectiveMaxValueBytes(),
-		MaxKeyBytes:   ks.Spec.EffectiveMaxKeyBytes(),
+		MaxValueBytes: ks.Spec.Quota.EffectiveMaxValueBytes(),
+		MaxKeyBytes:   ks.Spec.Quota.EffectiveMaxKeyBytes(),
 	}
 	m.cache.Put(ns, fn, alias, b)
 	return b, nil

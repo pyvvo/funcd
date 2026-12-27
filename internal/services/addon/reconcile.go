@@ -107,6 +107,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req controller.Request) (con
 	case fault.Forbidden, fault.Invalid:
 		// No Policy event reconciles an object, so a lifted forbid is found by the requeue (ADR-0321 Decision 5).
 		return r.hold(ctx, o, reasonBindingResolveFailed, err.Error(), r.referentPoll)
+	case fault.Unavailable:
+		// A Store that cannot be read for now stops no engine that runs (ADR-0379 Decision 11): a later pass reads it.
+		if o.Status.Phase == v1.PhaseReady {
+			r.logger.WarnContext(ctx, "a bound Store cannot be read; the engine keeps its environment", "object",
+				string(o.Namespace)+"/"+string(o.Name), "error", err)
+			return controller.Result{RequeueAfter: r.referentPoll}, nil
+		}
+		return r.hold(ctx, o, reasonBindingResolveFailed, err.Error(), r.referentPoll)
 	default:
 		return controller.Result{}, fault.Wrapf(err, fault.KindOf(err), op, "resolve the Secrets of %s/%s", o.Namespace, o.Name)
 	}

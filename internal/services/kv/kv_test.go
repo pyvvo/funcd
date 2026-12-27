@@ -243,7 +243,7 @@ func TestIssue377_DeclaredKeyCapIsStorable(t *testing.T) {
 			continue
 		}
 		b := fakeResolver{m: map[string]kv.Binding{
-			bkey("fn", "b"): {Store: store, Table: table, Owner: v1.FunctionOwner("fn"), MaxValueBytes: ks.Spec.EffectiveMaxValueBytes(), MaxKeyBytes: ks.Spec.EffectiveMaxKeyBytes()},
+			bkey("fn", "b"): {Store: store, Table: table, Owner: v1.FunctionOwner("fn"), MaxValueBytes: ks.Spec.Quota.EffectiveMaxValueBytes(), MaxKeyBytes: ks.Spec.Quota.EffectiveMaxKeyBytes()},
 		}}
 		f, err := kv.NewFacade(kv.FacadeDeps{KV: db, Resolver: b, Authorizer: allowAll{}})
 		require.NoError(t, err)

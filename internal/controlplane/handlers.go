@@ -996,7 +996,12 @@ func (h *storeHandlers) ListSecrets(ctx context.Context, ns v1.NamespaceName) ([
 }
 
 func (h *storeHandlers) ReplaceSecret(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName, sec v1.Secret) (v1.Secret, error) {
-	return typedObj[v1.Secret](h.replaceObj(ctx, v1.KindSecret, ns, name, &sec))
+	return typedObj[v1.Secret](h.replaceObjIf(ctx, v1.KindSecret, ns, name, &sec, func(ctx context.Context, cur v1.Object) error {
+		if s, ok := cur.(*v1.Secret); !ok || !s.IsStore() {
+			return nil // a config Secret stays a person's to edit, one that funcd wrote too
+		}
+		return h.refuseLiveMarked(ctx, cur)
+	}))
 }
 
 func (h *storeHandlers) DeleteSecret(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName, rv string) error {

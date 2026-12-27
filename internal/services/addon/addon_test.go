@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	"github.com/pyvvo/funcd/internal/auth"
 	"github.com/pyvvo/funcd/internal/controller"
 	"github.com/pyvvo/funcd/internal/provider"
 	"github.com/pyvvo/funcd/internal/services/addon"
@@ -229,4 +231,81 @@ func TestRuntimeUnavailableNamesWhy(t *testing.T) {
 	ready := status.Conditions[0]
 	require.Equal(t, "RuntimeUnavailable", ready.Reason)
 	require.Contains(t, ready.Message, "nerdctl is not on PATH")
+}
+
+// tokenSecrets answers env, or err, for any Secret.
+type tokenSecrets struct {
+	env map[string]string
+	err error
+}
+
+func (s *tokenSecrets) ResolveEnv(context.Context, auth.Identity, v1.NamespaceName, []string) (map[string]string, error) {
+	return s.env, s.err
+}
+
+// recordingRuntime runs any engine at once and keeps what it was asked.
+type recordingRuntime struct {
+	converged []provider.ProviderSpec
+	tornDown  int
+}
+
+func (r *recordingRuntime) Converge(_ context.Context, s provider.ProviderSpec) (provider.ProviderStatus, error) {
+	r.converged = append(r.converged, s)
+	return provider.ProviderStatus{Running: 1, Ready: true, Address: "127.0.0.1:1"}, nil
+}
+func (r *recordingRuntime) Teardown(context.Context, provider.ProviderRef) error {
+	r.tornDown++
+	return nil
+}
+
+// ADR-0379 Decision 11: a bound Store that cannot be read for now stops no engine that runs, and an object whose engine
+// does not run yet waits, BindingResolveFailed; both come back by themselves, and a changed value then replaces the
+// engine, of the keys secretKeys lists. A forbidden read still stops it (ADR-0332 Decision 4).
+func TestUnreadableStoreKeepsTheEngine(t *testing.T) {
+	t.Parallel()
+	st := store.New(memory.New())
+	t.Cleanup(func() { _ = st.Close() })
+	req := stored(t, st, "Tunnel", "Tunnel", nil)
+	edit := func(kind v1.Kind, name v1.ObjectName, ns v1.NamespaceName, change func(v1.Object)) {
+		obj, err := st.Get(t.Context(), kind.GVK(), ns, name)
+		require.NoError(t, err)
+		change(obj)
+		_, err = st.Update(t.Context(), obj)
+		require.NoError(t, err)
+	}
+	edit(v1.KindAddonObject, "login", "a", func(o v1.Object) { o.(*v1.AddonObject).Spec.Bindings.Secret = []v1.ObjectName{"outputs"} })
+	edit(v1.KindAddonRevision, v1.AddonRevisionName("rauthy", 1), "", func(o v1.Object) {
+		o.(*v1.AddonRevision).Spec.Spec.Runtimes[0].Attributes.SecretKeys = []string{"FRP_TOKEN"}
+	})
+	secrets, rt := &tokenSecrets{err: fault.Unavailablef("test", "KVInMemory")}, &recordingRuntime{}
+	r, err := addon.NewReconciler(addon.Deps{Store: st, Provider: rt, RunsImages: true, Secrets: secrets, ReferentPollInterval: time.Second})
+	require.NoError(t, err)
+	pass := func() time.Duration {
+		res, err := r.Reconcile(t.Context(), req)
+		require.NoError(t, err)
+		return res.RequeueAfter
+	}
+	require.Equal(t, time.Second, pass())
+	require.Equal(t, "BindingResolveFailed", readyReason(t, st))
+	require.Empty(t, rt.converged)
+
+	secrets.err, secrets.env = nil, map[string]string{"FRP_TOKEN": "t1", "OTHER": "x"}
+	pass()
+	require.Empty(t, readyReason(t, st), "Ready")
+	require.Equal(t, "t1", rt.converged[0].Env["FRP_TOKEN"])
+	require.NotContains(t, rt.converged[0].Env, "OTHER")
+	torn := rt.tornDown
+	secrets.err = fault.Unavailablef("test", "disk gone")
+	require.Equal(t, time.Second, pass())
+	require.Empty(t, readyReason(t, st), "the engine that runs stays")
+	require.Len(t, rt.converged, 1)
+	require.Equal(t, torn, rt.tornDown)
+
+	secrets.err, secrets.env = nil, map[string]string{"FRP_TOKEN": "t2"}
+	pass()
+	require.Equal(t, "t2", rt.converged[1].Env["FRP_TOKEN"])
+	secrets.err = fault.Forbiddenf("test", "denied")
+	pass()
+	require.Equal(t, "BindingResolveFailed", readyReason(t, st))
+	require.Greater(t, rt.tornDown, torn, "a forbidden read stops the engine")
 }

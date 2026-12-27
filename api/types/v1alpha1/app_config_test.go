@@ -64,6 +64,7 @@ func TestAppConfigValidate(t *testing.T) {
 		"a name of 52 characters":        configApp(long(52)),
 		"a ref entry":                    configApp(func(a *App) { a.Spec.ConfigMaps = append(a.Spec.ConfigMaps, ConfigMapEntry{Ref: "shared"}) }),
 		"a declared Secret no part uses": configApp(func(a *App) { a.Spec.Functions[0].Bindings.Secret = nil }),
+		"a declared Secret with no key":  configApp(func(a *App) { a.Spec.Secrets[0].Keys = nil }),
 		"a part naming an undeclared Secret, which only the admission refuses": configApp(func(a *App) {
 			a.Spec.Functions[0].Bindings.Secret = []ObjectName{"todo-billing"}
 		}),
@@ -95,7 +96,6 @@ func TestAppConfigValidate(t *testing.T) {
 			`spec.secrets[1] repeats the name "todo-stripe-key" of spec.secrets[0]`},
 		{"a repeated key", func(a *App) { a.Spec.Secrets[0].Keys = []string{"STRIPE_API_KEY", "STRIPE_API_KEY"} },
 			`spec.secrets[0].keys[1] repeats the key "STRIPE_API_KEY" of spec.secrets[0].keys[0]`},
-		{"no keys", func(a *App) { a.Spec.Secrets[0].Keys = nil }, "spec.secrets[0].keys is empty"},
 		{"a key that is not an env-var name", func(a *App) { a.Spec.Secrets[0].Keys = []string{"STRIPE-KEY"} },
 			`spec.secrets[0].keys[0] "STRIPE-KEY" is not an env-var name`},
 		{"a Secret name that is not a DNS label", func(a *App) { a.Spec.Secrets[0].Name = "Stripe" }, "spec.secrets[0].name"},
@@ -245,7 +245,7 @@ func TestAppConfigJSON(t *testing.T) {
 }
 
 // Decisions 2 and 6: a configMaps entry is ConfigMapSpec's schema plus name and ref; a secrets entry is closed, with
-// name and at least one env-var key.
+// name, env-var keys and the fields of an entry that defines a Store (ADR-0379 Decision 8).
 func TestAppConfigSchemas(t *testing.T) {
 	r := huma.NewMapRegistry("#/components/schemas/", huma.DefaultSchemaNamer)
 	spec := r.Schema(reflect.TypeFor[AppSpec](), false, "")
@@ -254,7 +254,7 @@ func TestAppConfigSchemas(t *testing.T) {
 		t.Fatalf("configMaps[] properties: %v", cm.Properties)
 	}
 	sec := spec.Properties["secrets"].Items
-	if !slices.Equal(sec.Required, []string{"name", "keys"}) || sec.AdditionalProperties != false || len(sec.Properties) != 3 {
+	if !slices.Equal(sec.Required, []string{"name"}) || sec.AdditionalProperties != false || len(sec.Properties) != 7 {
 		t.Fatalf("secrets[]: required %v, additionalProperties %v, properties %v", sec.Required, sec.AdditionalProperties, sec.Properties)
 	}
 	for _, tc := range []struct {
@@ -264,8 +264,9 @@ func TestAppConfigSchemas(t *testing.T) {
 	}{
 		{"the fixture", `{"configMaps":[{"name":"todo-settings","data":{"TZ":"UTC"}},{"ref":"shared"}],"secrets":[{"name":"todo-stripe-key","description":"d","keys":["STRIPE_API_KEY"]}]}`, true},
 		{"a secrets entry with data", `{"secrets":[{"name":"s","keys":["K"],"data":{"K":"djE="}}]}`, false},
-		{"a secrets entry without keys", `{"secrets":[{"name":"s"}]}`, false},
-		{"a secrets entry with no key", `{"secrets":[{"name":"s","keys":[]}]}`, false},
+		{"a secrets entry without keys", `{"secrets":[{"name":"s"}]}`, true},
+		{"a secrets entry that defines a Store", `{"secrets":[{"name":"s","type":"Store","deletion":"delete","owner":{"kind":"Function","name":"f"},"quota":{"maxSize":"1GiB"}}]}`, true},
+		{"a secrets entry of type Opaque", `{"secrets":[{"name":"s","type":"Opaque"}]}`, false},
 		{"a key that is not an env-var name", `{"secrets":[{"name":"s","keys":["STRIPE-KEY"]}]}`, false},
 		{"a configMaps entry with deletion", `{"configMaps":[{"name":"c","deletion":"delete"}]}`, false},
 	} {

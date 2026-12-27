@@ -13,7 +13,6 @@ import (
 	"github.com/pyvvo/funcd/internal/blob"
 	"github.com/pyvvo/funcd/internal/kvstore"
 	"github.com/pyvvo/funcd/internal/reference"
-	"github.com/pyvvo/funcd/internal/secrets"
 	"github.com/pyvvo/funcd/internal/workernode/local"
 )
 
@@ -47,8 +46,8 @@ func methodTable() map[string]map[string]methodEndpoint {
 		blobKey, blobList = "GET /blob/{binding}/{key...}", "GET /blob/{binding}"
 		blobPut, blobDel  = "PUT /blob/{binding}/{key...}", "DELETE /blob/{binding}/{key...}"
 		sqlQuery, sqlExec = "POST /sql/{binding}/query", "POST /sql/{binding}/execute"
-		secretKey, secret = "GET /secret/{key}", "GET /secret"
-		secretPut, secDel = "PUT /secret/{binding}/{key}", "DELETE /secret/{binding}/{key}"
+		secretKey, secret = "GET /secret/{binding}/{key...}", "GET /secret"
+		secretPut, secDel = "PUT /secret/{binding}/{key...}", "DELETE /secret/{binding}/{key...}"
 		addonCall         = "/addon/{alias}/{path...}"
 		jobStart, jobGet  = "POST /job/{alias}", "GET /job/{alias}/{run}"
 	)
@@ -61,7 +60,7 @@ func methodTable() map[string]map[string]methodEndpoint {
 	del := methodEndpoint{Endpoint: kvDelete, Except: slices.Concat(conditions,
 		[]*fault.KnownCause{local.ErrDeleteIfNoneMatch, local.ErrIfMatchMalformed, kvstore.ErrNoConditional})}
 	delIf := methodEndpoint{Endpoint: kvDelete, Except: slices.Concat(conditions, []*fault.KnownCause{local.ErrDeleteIfNoneMatch})}
-	// A blob or a secret get returns any 404 as no value. A blob get sends no ?sign=, and a sign opens no object, so it
+	// A blob get returns any 404 as no value. It sends no ?sign=, and a sign opens no object, so it
 	// meets neither a missing one nor the file store's key rules. No shim sends a key that is not UTF-8, which it cannot
 	// encode, or a body that it does not send whole.
 	sign := []*fault.KnownCause{blob.ErrWriteDenied, local.ErrSignMethodInvalid, local.ErrSignExpiryInvalid,
@@ -72,9 +71,10 @@ func methodTable() map[string]map[string]methodEndpoint {
 		blob.ErrKeyReserved, blob.ErrKeyUnstorable}}
 	blobWrite := methodEndpoint{Endpoint: blobPut, Except: []*fault.KnownCause{local.ErrBodyUnreadable, blob.ErrKeyNotUTF8}}
 	blobDelete := methodEndpoint{Endpoint: blobDel, Except: []*fault.KnownCause{blob.ErrKeyNotUTF8}}
-	secretRead := methodEndpoint{Endpoint: secretKey, Except: []*fault.KnownCause{local.ErrSecretKeyNotFound,
-		secrets.ErrCallerMissing, secrets.ErrSecretMissing}}
-	secretWrite := methodEndpoint{Endpoint: secretPut, Except: []*fault.KnownCause{local.ErrBodyUnreadable}}
+	// A secret get that names no Secret calls GET /secret/{key}, whose causes are among those of the named read. Each shim
+	// refuses a value that is no string before it sends it.
+	secretRead := methodEndpoint{Endpoint: secretKey, Except: []*fault.KnownCause{local.ErrSecretKeyNotFound}}
+	secretWrite := methodEndpoint{Endpoint: secretPut, Except: []*fault.KnownCause{local.ErrBodyUnreadable, local.ErrSecretBodyInvalid}}
 	at := func(endpoint string) methodEndpoint { return methodEndpoint{Endpoint: endpoint} }
 	// sent is endpoint less what its method never provokes: a shim sends each body whole, with its length. A query
 	// method also sends one statement, and TypeScript's SQL body is always JSON, since JSON.stringify writes NaN and

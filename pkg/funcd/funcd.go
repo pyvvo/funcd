@@ -93,6 +93,7 @@ import (
 	identitysvc "github.com/pyvvo/funcd/internal/services/identity"
 	kvsvc "github.com/pyvvo/funcd/internal/services/kv"
 	rolessvc "github.com/pyvvo/funcd/internal/services/roles"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/site"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/volume"
@@ -157,6 +158,9 @@ const (
 type config struct {
 	store   store.Store
 	kvStore kvstore.KV // the function-facing KV driver (ADR-0066/0069); nil ⇒ in-memory default
+	// how Secrets of type Store keep their values (ADR-0379); the zero ones take none
+	secretStores    secretsvc.Sealer
+	secretStoreMode secretsvc.Mode
 	// kvMaxStoresPerNamespace is the per-namespace KVStore count cap at admission (ADR-0072); 0 ⇒
 	// the default (100); negative disables the quota.
 	kvMaxStoresPerNamespace int
@@ -776,7 +780,7 @@ func (p *Platform) buildControlPlane() error {
 	if err != nil {
 		return fault.Wrapf(err, fault.KindOf(err), op, "build secrets authorizer")
 	}
-	if err := p.secrets.build(secretsAuthz); err != nil {
+	if err := p.secrets.build(secretsAuthz, p.checker); err != nil {
 		return err
 	}
 	// ADR-0215: the storage probes read a sentinel key of the KV engine and the blob store; the dependency check the
@@ -865,6 +869,9 @@ func (p *Platform) buildControlPlane() error {
 	if err := p.kv.build(kvDeps{authz: cedarPDP, quota: p.checker, prober: p.prober, ctrl: ctrl}); err != nil {
 		return err
 	}
+	if err := p.secrets.buildStores(p.prober, ctrl); err != nil {
+		return err
+	}
 	if err := p.blob.build(blobDeps{authz: cedarPDP, quota: p.checker, master: master, prober: p.prober, ctrl: ctrl}); err != nil {
 		return err
 	}
@@ -872,7 +879,7 @@ func (p *Platform) buildControlPlane() error {
 		events: es, engineLine: p.exec.keepDevEngineLine}); err != nil {
 		return err
 	}
-	if err := p.lake.build(lakeDeps{authz: cedarPDP, master: master, floor: p.floor, secrets: p.secrets.resolver,
+	if err := p.lake.build(lakeDeps{authz: cedarPDP, master: master, floor: p.floor, secrets: p.secrets.engines, storeKeys: p.secrets.entries,
 		routes: edgeAgg, s3: p.blob.injection, ctrl: ctrl, engineLine: p.exec.keepDevEngineLine}); err != nil {
 		return err
 	}
@@ -883,7 +890,7 @@ func (p *Platform) buildControlPlane() error {
 		}
 		return p.collector.CollectNamespace(ctx, ns)
 	}
-	if err := p.addon.build(addonDeps{secrets: p.secrets.resolver, routes: edgeAgg, ctrl: ctrl,
+	if err := p.addon.build(addonDeps{secrets: p.secrets.engines, routes: edgeAgg, ctrl: ctrl,
 		indexEngines: p.exec.indexAddonEngines, authz: cedarPDP, master: master, engineLine: p.exec.keepDevEngineLine,
 		collect: collect}); err != nil {
 		return err
@@ -954,6 +961,7 @@ func (p *Platform) buildControlPlane() error {
 		LakeExtensionDir:     c.lakeExtensionDir,
 		LakeProxies:          p.lake.proxy,
 		Secrets:              p.secrets.resolver,
+		StoreKeys:            p.secrets.entries,
 		Volumes:              p.exec.volumes,
 		VolumesDurable:       p.exec.volumes != nil && !c.functionVolumesEphemeral,
 		Hold:                 c.gate(),
@@ -1005,7 +1013,7 @@ func (p *Platform) buildControlPlane() error {
 	}
 	ctrl.Watches(v1.KindFunction.GVK(), fnReconciler.MapPoolDisplaced) // an asleep member a newcomer displaces (ADR-0193)
 	// ADR-0248 Decision 3: a change to what a Function defines at its root re-runs that Function, which writes it back
-	for _, k := range []v1.Kind{v1.KindKVStore, v1.KindBucket, v1.KindSQLDatabase, v1.KindLake, v1.KindConfigMap} {
+	for _, k := range []v1.Kind{v1.KindKVStore, v1.KindBucket, v1.KindSQLDatabase, v1.KindSecret, v1.KindLake, v1.KindConfigMap} {
 		ctrl.Watches(k.GVK(), ownedstore.MapOwner(c.store, v1.KindFunction))
 		ctrl.Watches(k.GVK(), ownedstore.MapOwner(c.store, v1.KindJob))
 	}
@@ -1065,13 +1073,16 @@ func (p *Platform) buildControlPlane() error {
 	ctrl.Watches(v1.KindRoute.GVK(), owned.MapOwner(c.store, v1.KindFunction))
 	ctrl.Watches(v1.KindBucket.GVK(), siteReconciler.MapBucket)       // a raised maxObjectBytes lets a refused bundle deploy
 	ctrl.Watches(v1.KindConfigMap.GVK(), siteReconciler.MapConfigMap) // a changed ConfigMap re-renders config.json (ADR-0239)
-	// ADR-0215 Decision 7: a probe flip re-runs every KVStore or Bucket.
+	// ADR-0215 Decision 7: a probe flip re-runs every KVStore, and every Secret since a Store's values are in the KV
+	// engine too, or every Bucket.
 	p.prober.OnChange(func(t health.Target, _ health.Result) {
-		kind := v1.KindKVStore
+		kinds := []v1.Kind{v1.KindKVStore, v1.KindSecret}
 		if t == health.TargetBlob {
-			kind = v1.KindBucket
+			kinds = []v1.Kind{v1.KindBucket}
 		}
-		enqueueAll(context.Background(), c.store, ctrl, kind, p.logger)
+		for _, kind := range kinds {
+			enqueueAll(context.Background(), c.store, ctrl, kind, p.logger)
+		}
 	})
 	ctrl.Watches(v1.KindLake.GVK(), fnReconciler.MapLake) // ADR-0162: a consumer's status follows its lake
 
@@ -1135,7 +1146,7 @@ func (p *Platform) buildControlPlane() error {
 	if c.workflowRuntimes != nil {
 		wfRuntimes = c.workflowRuntimes
 	}
-	wfMaterializer := workflow.NewMaterializer(c.store, wfRuntimes, p.logger, c.pacing.SupervisionPeriod)
+	wfMaterializer := workflow.NewMaterializer(c.store, wfRuntimes, p.logger, c.pacing.SupervisionPeriod).WithStoreKeys(p.secrets.entries)
 	wfContracts := workflow.ContractResolver(contractResolver{})
 	if c.workflowContracts != nil {
 		wfContracts = c.workflowContracts
@@ -1148,7 +1159,7 @@ func (p *Platform) buildControlPlane() error {
 	// ADR-0199: the App reconciler writes an App's parts; a change to a part it controls or marks, or to an
 	// object a ref entry names, requeues the App.
 	appReconciler, err := app.NewReconciler(app.Deps{
-		Store: c.store, Purger: bucketPurger{shared: c.blob}, Logger: p.logger, Clock: clock.System(),
+		Store: c.store, StoreKeys: p.secrets.entries, Purger: bucketPurger{shared: c.blob}, Logger: p.logger, Clock: clock.System(),
 		UpgradeTimeout: c.pacing.appUpgradeTimeout(), RevisionHistory: c.appRevisionHistory,
 		SupervisionPeriod: c.pacing.SupervisionPeriod, Hold: c.gate(), NamespaceHold: c.nsGate(),
 		// ADR-0214: a second invoker for the hook calls, with no client timeout: the context carries the hook
@@ -1185,7 +1196,7 @@ func (p *Platform) buildControlPlane() error {
 	ctrl.Watches(v1.KindSecret.GVK(), appReconciler.MapSecret) // ADR-0213: a declared Secret created, changed or deleted
 	ctrl.Watches(v1.KindApp.GVK(), appReconciler.MapRequires)  // ADR-0219: an App's dependents and the Apps it requires
 	// ADR-0222: an app owner's backups, run with the platform's rights on the shared stores.
-	if err := p.registerWorkloadBackups(ctrl, p.secrets.resolver); err != nil {
+	if err := p.registerWorkloadBackups(ctrl, p.secrets.engines); err != nil {
 		return fault.Wrapf(err, fault.KindOf(err), op, "build the workload backup reconcilers")
 	}
 	p.controller = ctrl
@@ -1267,12 +1278,12 @@ func (p *Platform) buildControlPlane() error {
 		Logger:      p.logger,
 		Logs:        logReader,
 		RunLogs:     runLogQuerier,
-		DeadLetters: p.eventing.deadLetters,      // ADR-0118: the DLQ read + replay/discard surface
-		Replayer:    p.eventing.sensorReconciler, // ADR-0118: the imperative replay seam (one synchronous attempt)
-		Collector:   p.collector,                 // ADR-0170: a forced ResourceGroup delete collects the members' children
-		AppRetrier:  appReconciler,               // ADR-0214: retry an App's failed hook
-		Planner:     app.NewPlanner(c.store),     // ADR-0220: a dry-run App write's plan
-		Volumes:     p.volumeDeleter(),           // ADR-0262: delete a retained Function volume
+		DeadLetters: p.eventing.deadLetters,                     // ADR-0118: the DLQ read + replay/discard surface
+		Replayer:    p.eventing.sensorReconciler,                // ADR-0118: the imperative replay seam (one synchronous attempt)
+		Collector:   p.collector,                                // ADR-0170: a forced ResourceGroup delete collects the members' children
+		AppRetrier:  appReconciler,                              // ADR-0214: retry an App's failed hook
+		Planner:     app.NewPlanner(c.store, p.secrets.entries), // ADR-0220: a dry-run App write's plan
+		Volumes:     p.volumeDeleter(),                          // ADR-0262: delete a retained Function volume
 		Hold: controlplane.NewHoldService(controlplane.HoldDeps{ // ADR-0206: the hold's evidence and release
 			Hold: c.hold, Store: c.store, DeadLetters: p.eventing.deadLetters, Platform: holdPlatform{p},
 		}),
@@ -2420,6 +2431,10 @@ func (h holdPlatform) Counts(ctx context.Context) (map[v1.Kind]int, error) {
 
 func (h holdPlatform) Orphans(ctx context.Context) ([]string, error) {
 	return h.p.kv.reconciler.Orphans(ctx)
+}
+
+func (h holdPlatform) SecretOrphans(ctx context.Context) ([]v1.ObjectRef, error) {
+	return h.p.secrets.stores.Deleted(ctx)
 }
 
 func (h holdPlatform) BucketOrphans(ctx context.Context) ([]v1.ObjectRef, error) {

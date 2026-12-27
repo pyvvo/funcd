@@ -117,9 +117,10 @@ In order to make this platform self-contained, we will need to implement the fol
       environment variables, read through `context.config` and `context.lake` (ADR-0245, which adds the
       `FUNCD_CONFIG_KEYS` key list); its bound **secrets** never enter the environment: `context.secret` reads each
       one from funcd (ADR-0249), and Cedar decides each read as the Function, `secret::read` per bound Secret, in its
-      readiness check too (ADR-0321); it writes a key of a bound Secret through `context.secret.put` and `del`
-      (Python `delete`, ADR-0328) when it is the Secret's owner or a writer-role grant names it, `secret::write`
-      (ADR-0327). **Writes require
+      readiness check too (ADR-0321). A Secret of type `Store` (ADR-0379) holds what workloads write: each entry is one
+      KV record, sealed with the platform's Secrets key, that a Function or a Job writes through `context.secret.put`
+      and `del` (Python `delete`, ADR-0328) when it is the Store's owner or a writer-role grant names it,
+      `secret::write` (ADR-0327); only a person changes the other Secrets, which hold configuration. **Writes require
       `caller == table.owner`**; **reads** are
       coarse within the namespace (the V1.1 trust boundary) — **fine-grained per-function authz is delegated to
       the PDP/Cedar IAM ADR**, where authorization belongs (KV does not hand-roll RBAC; Cedar policies persist as
@@ -138,7 +139,7 @@ In order to make this platform self-contained, we will need to implement the fol
     - **Workflow engine**: A workflow engine that allows functions to be composed into complex workflows, with support for conditional branching, parallel execution, and error handling. we could take inspiration from existing workflow engines like temporal, but try to keep it simple and lightweight. **Realized by [FEAT-0005](docs/feat/0005-feat-workflow-engine.md) — the `Workflow`/`WorkflowRun` resources + a state-machine orchestrator ([ADR-0094](docs/adr/0094-workflow-engine-core.md)) over a typed expression engine ([ADR-0095](docs/adr/0095-reference-engine-typed-paths-predicates.md)).** The V1 core dispatches steps **synchronously** over the existing wake-then-invoke path (the HTTP response is the completion signal) with durable state in an engine-owned Badger instance — so it carries **no bus dependency**; NATS enters later with the event Sensor (F69), not the engine core. Typed edges (contracts checked at reconcile), scale-to-zero runs, and lineage are its differentiators.
     - **Vector database**: store and query high-dimensional vectors (similarity search, RAG). Drivers: **in-process** (a Go embeddable index) and **external** (pinecone, weaviate, milvus, qdrant). **Planned in [FEAT-0013](docs/feat/0013-feat-vector.md)**: vector stores (`VectorStore`), each served by its own engine behind a fixed `context.vector`; the engines are funcd's own, LanceDB first, with an in-memory one for tests and dev ([design report](docs/reports/vector-store-design.md)).
     - **Config**: non-sensitive configuration for functions/services, updatable without redeploy. Drivers: **in-memory**, **file**, **S3-backed** (storage layer).
-    - **Secrets management**: securely store and deliver sensitive values (API keys, credentials), encrypted at rest, delivered to workers via env/tmpfs. Drivers: **in-memory** (dev), **S3-backed + envelope encryption** (storage layer), **external** ([OpenBAO](https://openbao.org/)).
+    - **Secrets management**: securely store and deliver sensitive values (API keys, credentials), encrypted at rest, read by workers from funcd at each call. People write the Secrets that configure; a Secret of type `Store` keeps what workloads write, on the KV engine, with the stores' delete guard, quarantine, quota, Backup and Restore (ADR-0379). Drivers: **in-memory** (dev), **S3-backed + envelope encryption** (storage layer), **external** ([OpenBAO](https://openbao.org/)).
     - **Eventing system**: An eventing system that allows functions to be triggered by various events, such as HTTP requests, timers, events, or external events from other systems. We will use existing technologies like nats and inspiration from aws eventbridge.
         - Argo events example :
         ```mermaid

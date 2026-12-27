@@ -24,6 +24,7 @@ import (
 type HoldPlatform interface {
 	Counts(ctx context.Context) (map[v1.Kind]int, error)
 	Orphans(ctx context.Context) ([]string, error)
+	SecretOrphans(ctx context.Context) ([]v1.ObjectRef, error)
 	BucketOrphans(ctx context.Context) ([]v1.ObjectRef, error)
 	SQLOrphans(ctx context.Context) ([]v1.ObjectRef, error)
 	AddonOrphans(ctx context.Context) ([]v1.ObjectRef, error)
@@ -100,6 +101,13 @@ func (s *HoldService) Status(ctx context.Context) (hold.Evidence, error) {
 	}
 	if st.Orphans, err = p.Orphans(ctx); err != nil {
 		return hold.Evidence{}, err
+	}
+	stores, err := p.SecretOrphans(ctx)
+	if err != nil {
+		return hold.Evidence{}, err
+	}
+	for _, s := range stores {
+		st.SecretOrphans = append(st.SecretOrphans, string(s.Namespace)+"/"+string(s.Name))
 	}
 	buckets, err := p.BucketOrphans(ctx)
 	if err != nil {

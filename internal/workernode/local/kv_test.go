@@ -170,7 +170,7 @@ func TestIssue169_DeclaredValueCapIsServable(t *testing.T) {
 		if ks.Validate() != nil {
 			continue
 		}
-		h := kvHandler(t, "default", fakeKVResolver{owner: "fn", maxValueBytes: ks.Spec.EffectiveMaxValueBytes()}, kvPDP{readOK: true, owner: "fn"})
+		h := kvHandler(t, "default", fakeKVResolver{owner: "fn", maxValueBytes: ks.Spec.Quota.EffectiveMaxValueBytes()}, kvPDP{readOK: true, owner: "fn"})
 		rec := do(t, h, http.MethodPut, "/kv/b/k", strings.Repeat("x", int(capBytes)))
 		require.Equalf(t, http.StatusNoContent, rec.Code, "store cap %d bytes passed Validate, so a put of that size must be served: %s", capBytes, rec.Body.String())
 		served++

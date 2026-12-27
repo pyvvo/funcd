@@ -30,7 +30,23 @@ type Deps struct {
 type Resolver struct {
 	store  store.Store
 	authz  auth.Authorizer
+	stores StoreEnv
 	logger *slog.Logger
+}
+
+// StoreEnv reads what a Secret of type Store gives a reader that loads whole Secrets: its keys named like an
+// environment variable (ADR-0379 Decision 11).
+type StoreEnv interface {
+	Env(ctx context.Context, ns v1.NamespaceName, store v1.ObjectName) (map[string][]byte, error)
+}
+
+// LoadingStores is r for a reader that loads whole Secrets, a Lake's or an add-on object's engine and a workload
+// backup's credentials: its ResolveEnv also takes a Store's keys from s. r itself takes none, since a Function reads a
+// Store by naming it, so its start check only proves that the Store exists and may be read.
+func (r *Resolver) LoadingStores(s StoreEnv) *Resolver {
+	c := *r
+	c.stores = s
+	return &c
 }
 
 // NewResolver builds the secrets resolver. Store + Authorizer are required.
@@ -73,9 +89,6 @@ func (r *Resolver) ResolveEnv(ctx context.Context, id auth.Identity, ns v1.Names
 			}
 		}
 		obj, gerr := r.store.Get(ctx, v1.KindSecret.GVK(), ns, v1.ObjectName(name))
-		if fault.KindOf(gerr) == fault.NotFound {
-			return nil, ErrSecretMissing.Wrapf(gerr, op, "get secret %q", name)
-		}
 		if gerr != nil {
 			return nil, fault.Wrapf(gerr, fault.KindOf(gerr), op, "get secret %q", name)
 		}
@@ -83,10 +96,17 @@ func (r *Resolver) ResolveEnv(ctx context.Context, id auth.Identity, ns v1.Names
 		if !ok {
 			return nil, fault.Internalf(op, "object %s/%s is not a Secret", ns, name)
 		}
-		if k, p := EnvDataProblem(sec.Spec.Data); p != "" {
+		data := sec.Spec.Data
+		if sec.IsStore() && r.stores != nil {
+			var err error
+			if data, err = r.stores.Env(ctx, ns, sec.Name); err != nil {
+				return nil, err
+			}
+		}
+		if k, p := EnvDataProblem(data); p != "" {
 			return nil, ErrValueNotText.Errorf(op, "secret %q key %q %s; env delivery cannot carry binary data (base64-encode it)", name, k, p)
 		}
-		for k, v := range sec.Spec.Data {
+		for k, v := range data {
 			env[k] = string(v)
 		}
 	}

@@ -53,7 +53,7 @@ func definedObjects(cs *v1.Lake) []definedObject {
 // that is missing or lacks a key, so nothing is written while one is incomplete, or an object of that name without
 // cs's marker (StoreNotOwned, never written); "" when none does.
 func (r *Reconciler) ensureRootEntries(ctx context.Context, cs *v1.Lake) (reason, message string, err error) {
-	gap, err := ownedstore.CheckSecrets(ctx, r.store, cs.Namespace, cs.Spec.SecretDeclarations)
+	gap, err := ownedstore.CheckSecrets(ctx, r.store, r.storeKeys, cs.Namespace, cs.Spec.SecretDeclarations)
 	if err != nil {
 		return "", "", err
 	}

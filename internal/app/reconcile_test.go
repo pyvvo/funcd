@@ -80,10 +80,18 @@ type harness struct {
 	t    *testing.T
 	ctx  context.Context
 	st   store.Store
+	keys storeKeys
 	r    *app.Reconciler
 	p    *purges
 	clk  *clock.Manual
 	deps app.Deps
+}
+
+// storeKeys is the app.Deps.StoreKeys of a harness: the keys each Store holds.
+type storeKeys map[v1.ObjectName][]string
+
+func (k storeKeys) Has(_ context.Context, _ v1.NamespaceName, store v1.ObjectName, key string) (bool, error) {
+	return slices.Contains(k[store], key), nil
 }
 
 // newHarness builds the reconciler on st (a fresh memory store when nil) and a manual clock; opts adjust its Deps.
@@ -92,8 +100,8 @@ func newHarness(t *testing.T, st store.Store, opts ...func(*app.Deps)) *harness 
 	if st == nil {
 		st = store.New(memory.New())
 	}
-	h := &harness{t: t, ctx: context.Background(), st: st, p: &purges{}, clk: clock.NewManual(time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC))}
-	h.deps = app.Deps{Store: st, Purger: h.p, Clock: h.clk}
+	h := &harness{t: t, ctx: context.Background(), st: st, keys: storeKeys{}, p: &purges{}, clk: clock.NewManual(time.Date(2026, 10, 8, 12, 0, 0, 0, time.UTC))}
+	h.deps = app.Deps{Store: st, StoreKeys: h.keys, Purger: h.p, Clock: h.clk}
 	for _, o := range opts {
 		o(&h.deps)
 	}

@@ -263,8 +263,8 @@ func (s *devSession) currentStamps() map[string]string {
 // pruneRemoved deletes, last applied first, each resource of prev that next no longer holds (ADR-0247 Decision 8: the
 // folder is the session's desired state) and returns what the session keeps: next, then each removed resource it
 // did not delete. del is false when the reload failed to apply, as a Function may still bind a removed resource. A
-// KVStore, Bucket or SQLDatabase that still holds data refuses the delete (ADR-0073, ADR-0232), so a reload never drops
-// data: it stays with a warning, and the next reload retries it. The Addons go last, after every object of their kinds,
+// KVStore, Bucket, SQLDatabase or Store that still holds data refuses the delete (ADR-0073, ADR-0232, ADR-0379), so a
+// reload never drops data: it stays with a warning, and the next reload retries it. The Addons go last, after every object of their kinds,
 // and both are deleted with admin (ADR-0334 Decision 5).
 func pruneRemoved(ctx context.Context, c, admin *sdk.Client, prev, next []v1.Object, del bool, logger *slog.Logger) []v1.Object {
 	key := func(o v1.Object) string { return string(o.GroupVersionKind().Kind) + "/" + string(o.GetName()) }

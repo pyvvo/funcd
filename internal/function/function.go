@@ -34,6 +34,7 @@ import (
 	"github.com/pyvvo/funcd/internal/auth"
 	"github.com/pyvvo/funcd/internal/controller"
 	"github.com/pyvvo/funcd/internal/gateway"
+	"github.com/pyvvo/funcd/internal/ownedstore"
 	"github.com/pyvvo/funcd/internal/platform/clock"
 	"github.com/pyvvo/funcd/internal/platform/hold"
 	"github.com/pyvvo/funcd/internal/platform/httpx"
@@ -158,6 +159,8 @@ type Deps struct {
 	// worker (ADR-0057, F15 last mile). nil ⇒ secret injection disabled: a function declaring
 	// spec.bindings.secret fails closed (SecretResolveFailed). Satisfied by *secrets.Resolver.
 	Secrets SecretResolver
+	// StoreKeys reports the keys a Store holds, for a declared one (ADR-0379 Decision 11); nil ⇒ no Store holds any.
+	StoreKeys ownedstore.StoreKeys
 	// DeveloperFor returns the identity the PDP authorizes for a namespace's secret reads
 	// (ADR-0057 Decision 4). Defaulted to the namespace-scoped developer identity when Secrets
 	// is set and this is nil; ignored when Secrets is nil.
@@ -316,6 +319,7 @@ type Reconciler struct {
 	// disabled (a function declaring spec.bindings.secret fails closed). developerFor supplies the PDP
 	// identity for the read (defaulted to the namespace-scoped developer when secrets are wired).
 	secrets      SecretResolver
+	storeKeys    ownedstore.StoreKeys
 	developerFor func(ns v1.NamespaceName) auth.Identity
 
 	// invokeSockets provisions the per-function worker-node local API (ADR-0064); nil ⇒ links off.
@@ -531,7 +535,7 @@ func NewReconciler(d Deps) (*Reconciler, error) {
 		}
 	}
 	r := &Reconciler{
-		store: d.Store, runtime: d.Runtime, scheduler: d.Scheduler,
+		store: d.Store, storeKeys: d.StoreKeys, runtime: d.Runtime, scheduler: d.Scheduler,
 		gateway: d.Gateway, validator: d.Validator, logger: logger.With("component", "function"),
 		logMaxRecordBytes: d.LogMaxRecordBytes, defaultResources: d.DefaultResources,
 		materializer: d.Materializer, shimCommand: d.ShimCommand, shimByFamily: d.ShimCommandsByFamily,

@@ -220,6 +220,8 @@ runtime:
 # secrets:
 #   encryptionKeyFile: /etc/funcd/secret.key   # path to a 32-byte AES-256 key. default: none
 #                                              #   with none, Secret values are NOT encrypted (a startup warning). Never inline the key.
+#   allowUnencryptedStores: false              # with no key, keep the values of Secrets of type Store in plaintext (ADR-0379). default: false
+#                                              #   With false and no key, such a Store takes no value: Pending, EncryptionKeyMissing.
 
 # --- log: structured logging (ADR-0009) --------------------------------------------------------
 log:

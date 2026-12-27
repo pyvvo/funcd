@@ -48,6 +48,18 @@ func (r rootSections) entries(meta ObjectMeta) []appEntry {
 		out = append(out, newEntry("lakes", i, entryHead{Name: e.Name, Ref: e.Ref}, e.LakeSpec,
 			&Lake{TypeMeta: typeMetaFor(KindLake), ObjectMeta: at(e.Name), Spec: e.LakeSpec}))
 	}
+	return append(out, storeEntries(r.Secrets, at)...)
+}
+
+// storeEntries are the secrets entries that define a Store, each at its index in secrets and built with meta.
+func storeEntries(secrets []SecretDeclaration, meta func(ObjectName) ObjectMeta) []appEntry {
+	var out []appEntry
+	for i, d := range secrets {
+		if d.Defines() {
+			out = append(out, newEntry("secrets", i, entryHead{Name: d.Name, Deletion: d.Deletion}, d.StoreSpec(),
+				&Secret{TypeMeta: typeMetaFor(KindSecret), ObjectMeta: meta(d.Name), Spec: d.StoreSpec()}))
+		}
+	}
 	return out
 }
 
@@ -75,12 +87,14 @@ func (r rootSections) validate(op string, meta ObjectMeta) error {
 			return partError(op, e.path, err)
 		}
 	}
-	return validateSecretDeclarations(op, r.Secrets)
+	return validateSecretDeclarations(op, r.Secrets, nil)
 }
 
-// validateSecretDeclarations refuses a declaration whose name is not a DNS label or repeats another's, or whose keys
-// are empty, not env-var names, or repeated (ADR-0213 Decision 6).
-func validateSecretDeclarations(op string, secrets []SecretDeclaration) error {
+// validateSecretDeclarations refuses an entry whose name is not a DNS label or repeats another's, or whose keys are not
+// env-var names or repeat one (ADR-0213 Decision 6); a type but Store, and a Store's field without it; and the keys of
+// an entry that defines a Store, but for an owner whose Store the declarer's readers wait for (waited, nil for none):
+// the Store starts empty, so anywhere else they would hold its own writer (ADR-0379 Decision 8).
+func validateSecretDeclarations(op string, secrets []SecretDeclaration, waited func(owner WorkloadRef) bool) error {
 	names := make(map[ObjectName]string, len(secrets))
 	for i, s := range secrets {
 		path := fmt.Sprintf("spec.secrets[%d]", i)
@@ -91,8 +105,14 @@ func validateSecretDeclarations(op string, secrets []SecretDeclaration) error {
 			return fault.Invalidf(op, "%s repeats the name %q of %s", path, s.Name, prev)
 		}
 		names[s.Name] = path
-		if len(s.Keys) == 0 {
-			return fault.Invalidf(op, "%s.keys is empty: declare at least one key the parts read", path)
+		switch {
+		case s.Type != "" && !s.Defines():
+			return fault.Invalidf(op, "%s.type %q must be %q: without a type the entry declares a Secret that exists", path, s.Type, SecretTypeStore)
+		case !s.Defines() && (!s.Owner.IsZero() || s.Deletion != "" || s.Quota != (KVStoreQuota{})):
+			return fault.Invalidf(op, "%s sets owner, deletion or quota without type %s: only an entry that defines a Store takes them", path, SecretTypeStore)
+		case s.Defines() && len(s.Keys) > 0 && (waited == nil || !waited(s.Owner)):
+			return fault.Invalidf(op, "%s.keys: the Store that this entry defines starts empty, so nothing can wait for a key of it; "+
+				"only an App's entry whose owner is one of the App's Jobs takes keys", path)
 		}
 		keys := make(map[string]string, len(s.Keys))
 		for j, k := range s.Keys {

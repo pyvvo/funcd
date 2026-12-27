@@ -105,6 +105,7 @@ func Names(u v1.Object) []Name {
 		n.list(v1.KindBucket, "spec.scope.buckets", s.Buckets)
 		n.list(v1.KindLake, "spec.scope.lakes", s.Lakes)
 		n.list(v1.KindSQLDatabase, "spec.scope.databases", s.Databases)
+		n.list(v1.KindSecret, "spec.scope.secrets", s.Secrets)
 		n.list(v1.KindAddonObject, "spec.scope.addons", s.Addons)
 		n.add(v1.KindApp, s.App, "spec.scope.app")
 		n.add(v1.KindSecret, o.Spec.Target.CredentialsSecret, "spec.target.credentialsSecret")
@@ -194,10 +195,12 @@ func (n *namer) roots(kv []v1.KVStoreEntry, buckets []v1.BucketEntry, sql []v1.S
 	}
 }
 
-// declared names each Secret a spec declares.
+// declared names each Secret a spec declares, but a Store it defines.
 func (n *namer) declared(secrets []v1.SecretDeclaration) {
 	for i, s := range secrets {
-		n.add(v1.KindSecret, s.Name, fmt.Sprintf("spec.secrets[%d].name", i))
+		if !s.Defines() {
+			n.add(v1.KindSecret, s.Name, fmt.Sprintf("spec.secrets[%d].name", i))
+		}
 	}
 }
 

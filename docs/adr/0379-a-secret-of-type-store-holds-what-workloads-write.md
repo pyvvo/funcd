@@ -1,6 +1,7 @@
 # ADR-0379: A Secret of type Store holds what workloads write
 
-- **Status**: Draft (2026-12-27)
+- **Status**: Accepted (2026-12-27), by the decider's delegation ("you'll self accept then ship"), after an independent
+  judge passed it in its third round with no open finding; Proposed (2026-12-27)
 - **Date**: 2026-12-27
 - **Deciders**: green-0-rabbit
 - **Tags**: secrets, kv, storage, encryption, backup, apps, shims
@@ -118,8 +119,8 @@ Secrets on worker nodes (FEAT-0002/F249, #1486); a KMS.
    That adds 37 bytes. The fingerprint lets ADR-0380 replace the Secrets key while values under both exist. A server
    with a Secrets key opens sealed values only. A value that does not open fails its read, 500. The names of keys are
    not sealed.
-5. **When a Store takes values.** While it is `Pending`, each call on it answers 503 with its reason,
-   `secrets.store-not-ready` (NEW).
+5. **When a Store takes values.** While it is `Pending`, each call on it answers 503 with its
+   reason, `secrets.store-not-ready` (NEW); the server's configuration decides this, not the phase stored on the object.
 
    | `storage.mode` | `kvstore.engine` | Secrets key | `secrets.allowUnencryptedStores` (NEW) | A Store |
    |---|---|---|---|---|
@@ -281,8 +282,7 @@ put(binding: string, key: string, value: string): Promise<void>;
 del(binding: string, key: string): Promise<void>;
 ```
 
-An argument that is no string throws. Python has the same calls, `get` and
-`list` with `@overload`, and `delete`.
+An argument that is no string throws. Python has the same calls, `get` and `list` with `@overload`, and `delete`.
 
 ```yaml
 kind: App
@@ -321,7 +321,8 @@ No new dependency.
    `internal/{ownedstore,app,function,workflow,gc}`; `internal/backup/workload/secrets.go` (NEW);
    `pkg/funcd/binding_providers.go` (the secrets provider's reclaim, quota, admission and backup hooks);
    `internal/platform/config`; `cmd/funcd`; `cmd/funcdctl`.
-3. **Writers**, once funcd is released: `infrastack` in funcd-addons and `frp-bunny` in funcd-functions.
+3. **Writers**: `frp-bunny` in funcd-functions first, since funcd validates the examples it pins; `infrastack` in
+   funcd-addons once funcd is released.
 4. **Docs**: the guide's Secrets, App, backup and security pages, `examples/funcdconfig.yaml`, the blueprint, the rows
    above.
 

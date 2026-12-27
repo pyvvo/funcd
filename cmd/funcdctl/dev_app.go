@@ -1002,6 +1002,9 @@ func (s *devAppSession) platformFolder(app *v1.App, docs []v1.Object) *devFolder
 func devAppSecrets(op string, app *v1.App, src devSecretSources) ([]v1.Object, error) {
 	var out []v1.Object
 	for _, decl := range app.Spec.Secrets {
+		if decl.Defines() {
+			continue // the App writes its own Store, which starts empty (ADR-0379 Decision 13)
+		}
 		data := make(map[string][]byte, len(decl.Keys))
 		for _, k := range decl.Keys {
 			v, ok := src.lookup(k)

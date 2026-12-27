@@ -256,6 +256,8 @@ type Config struct {
 	} `json:"auth,omitempty"`
 	Secrets struct {
 		EncryptionKeyFile string `json:"encryptionKeyFile,omitempty" env:"FUNCD_SECRETS_ENCRYPTION_KEY_FILE" doc:"The file of the key that encrypts Secret values at rest: exactly 32 raw bytes, an AES-256 key. Empty, the metastore holds Secret values unencrypted, and with storage.mode file funcd warns at start. funcd refuses to start when the key does not match how the stored Secrets were written. Keep the file at mode 0600 or 0400, owned by funcd's user or root: funcd warns at start when group or others can open it, or when another user owns it."`
+		// AllowUnencryptedStores is ADR-0379 Decision 5's opt-in.
+		AllowUnencryptedStores bool `json:"allowUnencryptedStores,omitempty" env:"FUNCD_SECRETS_ALLOW_UNENCRYPTED_STORES" doc:"When true and secrets.encryptionKeyFile is empty, the Secrets of type Store keep their values in plaintext in the KV data: funcd warns at start, and each of them shows the condition Encrypted as False. When false, a Store takes no value on such a server and stays Pending with reason EncryptionKeyMissing. With a key it changes nothing: every value is encrypted. While values may be in plaintext, funcd refuses to start with an unencrypted KV backup."`
 	} `json:"secrets,omitempty"`
 	Runtime struct {
 		Mode string `json:"mode,omitempty" env:"FUNCD_RUNTIME" validate:"oneof=process containerd" doc:"Where workers run: process, as child processes of funcd under its own OS user with no isolation, for development and tests; or containerd, in containers, on Linux only. Function volumes need containerd. The systemd unit that funcd install writes sets containerd through the variable, which wins over the file."`

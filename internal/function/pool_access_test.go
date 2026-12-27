@@ -81,7 +81,9 @@ func TestPoolKeyCountsNoJobsOwners(t *testing.T) {
 	h.createObj(t, v1.KindBucket, "k", func(o v1.Object) {
 		o.(*v1.Bucket).Spec.Prefixes = []v1.BucketPrefix{{Name: "raw", Owner: v1.JobOwner("tofu")}}
 	})
-	h.createObj(t, v1.KindSecret, "creds", func(o v1.Object) { o.(*v1.Secret).Spec.Owner = v1.JobOwner("tofu") })
+	h.createObj(t, v1.KindSecret, "creds", func(o v1.Object) {
+		o.(*v1.Secret).Spec = v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.JobOwner("tofu")}
+	})
 	h.createObj(t, v1.KindSQLDatabase, "db", func(o v1.Object) { o.(*v1.SQLDatabase).Spec.Owner = v1.JobOwner("tofu") })
 	h.createObj(t, v1.KindEgressPolicy, "egress", func(o v1.Object) {
 		o.(*v1.EgressPolicy).Spec = v1.EgressPolicySpec{AppliesTo: []v1.AppliesToRef{{Kind: "Job", Name: "tofu"}},
@@ -110,8 +112,12 @@ func TestPoolKeyCountsNoJobsOwners(t *testing.T) {
 func TestPoolKeyCountsAnOwnedBoundSecret(t *testing.T) {
 	t.Parallel()
 	h := newShimHarness(t, http.StatusOK, false, withSwitch, withNodePool)
-	h.createObj(t, v1.KindSecret, "oauth", func(o v1.Object) { o.(*v1.Secret).Spec.Owner = v1.FunctionOwner("refresher") })
-	h.createObj(t, v1.KindSecret, "spare", func(o v1.Object) { o.(*v1.Secret).Spec.Owner = v1.FunctionOwner("idle-owner") })
+	h.createObj(t, v1.KindSecret, "oauth", func(o v1.Object) {
+		o.(*v1.Secret).Spec = v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.FunctionOwner("refresher")}
+	})
+	h.createObj(t, v1.KindSecret, "spare", func(o v1.Object) {
+		o.(*v1.Secret).Spec = v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.FunctionOwner("idle-owner")}
+	})
 	bound := v1.FunctionSpec{Bindings: v1.FunctionBindings{Secret: []v1.ObjectName{"oauth"}}}
 	for _, n := range []string{"refresher", "api"} {
 		h.create(t, n, func(fn *v1.Function) {

@@ -196,9 +196,13 @@ This page lists the spec and status fields of Workflow and WorkflowRun, each wit
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`Workflow.spec.buckets[].prefixes[].owner`](#workflowspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`Workflow.spec.kv[].quota`](#workflowspeckvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `Workflow.spec.pooling`
 
@@ -212,9 +216,13 @@ This page lists the spec and status fields of Workflow and WorkflowRun, each wit
 
 | Field | Type and limits | Description |
 | --- | --- | --- |
+| `deletion` | string, one of `retain`, `delete` | Only with type Store: retain (the default) keeps the Store and its entries when the resource that defines it is deleted, and delete removes them. |
 | `description` | string | What the Secret is for, for the installer who provides it. |
-| `keys` | array of string values, required, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret: its data must hold each of them. |
-| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it. funcd holds its value; the resource never writes it. |
+| `keys` | array of string values, each matching `^[A-Za-z_][A-Za-z0-9_]*$` | The keys read from the Secret, which must hold each of them before what reads them starts. With none, only the Secret must exist. An entry that defines a Store takes keys only in an App, for a Store that one of the App's Jobs owns: the parts that name the Store wait for them. |
+| `name` | string, required, a DNS-1123 label | The name of a Secret in the namespace of the resource that declares it: one that exists, or with type Store one that this entry defines. |
+| `owner` | object, [`Workflow.spec.buckets[].prefixes[].owner`](#workflowspecbucketsprefixesowner) | Only with type Store: the one Function or Job that may write the Store's keys, besides the writers that a RolesAssignment names. In a Store that a Function or a Job defines, the owner defaults to that workload; in one that a Workflow defines, a Function owner names a step. |
+| `quota` | object, [`Workflow.spec.kv[].quota`](#workflowspeckvquota) | Only with type Store: caps on the Store's total size, on each value and on each key. |
+| `type` | string, one of `Store` | Store, for an entry that defines the Secret: a Store, which starts empty and holds what workloads write. Without it, the entry declares a Secret that exists. |
 
 ### `Workflow.spec.sql[]`
 

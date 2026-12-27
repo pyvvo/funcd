@@ -11,6 +11,7 @@ import (
 
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	"github.com/pyvvo/funcd/internal/controller"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/store/memory"
 )
@@ -26,7 +27,7 @@ func withStack(a *v1.App) {
 	a.Spec.Addons = []v1.AppAddon{{Name: "todo-stack", AddonObjectSpec: v1.AddonObjectSpec{Kind: "InfraStack"}}}
 }
 
-// withOutputs adds the Secret todo-outputs with the key FRP_TOKEN, the Job todo-tf that owns and binds it, and the
+// withOutputs declares the Store todo-outputs with the key FRP_TOKEN, the Job todo-tf that owns and binds it, and the
 // Function todo-tunnel, which reads it.
 func withOutputs(a *v1.App) {
 	a.Spec.Secrets = append(a.Spec.Secrets, v1.SecretDeclaration{Name: "todo-outputs", Keys: []string{"FRP_TOKEN"}})
@@ -66,21 +67,20 @@ func (h *harness) stackAnswers(reason string) {
 	h.update(o)
 }
 
-// putOutputs creates or replaces the Secret todo-outputs, whose owner is owner, with data.
-func (h *harness) putOutputs(owner v1.WorkloadRef, data map[string][]byte) {
+// putOutputs creates or updates the Store todo-outputs, whose owner is owner, holding keys.
+func (h *harness) putOutputs(owner v1.WorkloadRef, keys ...string) {
 	h.t.Helper()
+	h.keys["todo-outputs"] = keys
 	if cur := h.get(v1.KindSecret, "todo-outputs"); cur != nil {
 		s := cur.(*v1.Secret)
-		s.Spec.Owner, s.Spec.Data = owner, data
+		s.Spec.Owner = owner
 		h.update(s)
 		return
 	}
 	h.create(&v1.Secret{TypeMeta: v1.TypeMeta{APIVersion: v1.KindSecret.GVK().APIVersion(), Kind: v1.KindSecret},
 		ObjectMeta: v1.ObjectMeta{Name: "todo-outputs", Namespace: ns, ResourceGroup: "rg1"},
-		Spec:       v1.SecretSpec{Type: v1.SecretTypeOpaque, Owner: owner, Data: data}})
+		Spec:       v1.SecretSpec{Type: v1.SecretTypeStore, Owner: owner}})
 }
-
-func frpToken() map[string][]byte { return map[string][]byte{"FRP_TOKEN": []byte("token-1")} }
 
 // markReadyBut marks every part Ready but those named, which stay as they are.
 func (h *harness) markReadyBut(names ...v1.ObjectName) {
@@ -146,7 +146,7 @@ func TestEnginelessPartLags(t *testing.T) {
 // written with no self-heal, and a stored part that waits again keeps its spec.
 func TestPartWaitsForItsStacksOutputs(t *testing.T) {
 	h := newHarness(t, nil)
-	h.putOutputs(v1.JobOwner("todo-tf"), nil)
+	h.putOutputs(v1.JobOwner("todo-tf"))
 	h.create(todoApp(withOutputs))
 	h.reconcile()
 	require.Nil(t, h.get(v1.KindFunction, "todo-tunnel"), "the reader is not written")
@@ -161,7 +161,7 @@ func TestPartWaitsForItsStacksOutputs(t *testing.T) {
 	requireCond(t, revCond(t, h.rev(1), "Applied"), v1.ConditionTrue, "", "")
 	require.Nil(t, h.get(v1.KindFunction, "todo-tunnel"))
 
-	h.putOutputs(v1.JobOwner("todo-tf"), frpToken())
+	h.putOutputs(v1.JobOwner("todo-tf"), "FRP_TOKEN")
 	h.reconcile()
 	require.NotNil(t, h.get(v1.KindFunction, "todo-tunnel"), "the key's write ends the wait")
 	require.Equal(t, v1.AppChildPending, h.child(v1.KindFunction, "todo-tunnel").State)
@@ -183,10 +183,52 @@ func TestPartWaitsForItsStacksOutputs(t *testing.T) {
 	require.True(t, h.current(), "the upgrade switches on what is applied")
 }
 
+// scenario: app-waits-for-an-entry — an App that defines the Store of its Job's outputs writes it with the Job in its
+// first pass, though neither the Store nor its key exists, and not the part that names it; no object changes when the
+// Job puts the key, so the pass comes back after the supervision period until it finds it (ADR-0379 Decisions 8 and 11).
+// The Store is a part with the App's marker, dropped with the App only under deletion: delete.
+func TestScenarioAppWaitsForAnEntry(t *testing.T) {
+	h := newHarness(t, nil)
+	define := func(a *v1.App) {
+		withOutputs(a)
+		d := &a.Spec.Secrets[len(a.Spec.Secrets)-1]
+		d.Type, d.Owner = v1.SecretTypeStore, v1.JobOwner("todo-tf")
+	}
+	h.create(todoApp(define))
+	pass := func() time.Duration {
+		res, err := h.r.Reconcile(h.ctx, controller.Request{GVK: v1.KindApp.GVK(), Namespace: ns, Name: "todo"})
+		require.NoError(t, err)
+		return res.RequeueAfter
+	}
+	require.Equal(t, controller.SupervisionPeriod, pass(), "a written key changes no object, so the App looks again by itself")
+	st := h.get(v1.KindSecret, "todo-outputs").(*v1.Secret)
+	require.Equal(t, v1.SecretSpec{Type: v1.SecretTypeStore, Owner: v1.JobOwner("todo-tf")}, st.Spec)
+	require.Len(t, st.OwnerReferences, 1, "a retained Store carries the App's marker alone")
+	require.False(t, st.OwnerReferences[0].Controller)
+	require.NotNil(t, h.get(v1.KindJob, "todo-tf"))
+	require.Nil(t, h.get(v1.KindFunction, "todo-tunnel"), "the first pass does not start the reader without its key")
+	require.Equal(t, v1.AppChild{Kind: v1.KindFunction, Name: "todo-tunnel", State: v1.AppChildLagging, Reason: waitReason},
+		h.child(v1.KindFunction, "todo-tunnel"))
+	require.Equal(t, v1.AppChildPending, h.child(v1.KindSecret, "todo-outputs").State, "the Store is a part, not Ready yet")
+
+	h.markAllReady()
+	require.Equal(t, controller.SupervisionPeriod, pass())
+	require.True(t, h.current(), "the App is on what is applied while the reader waits")
+	h.keys["todo-outputs"] = []string{"FRP_TOKEN"}
+	pass()
+	require.NotNil(t, h.get(v1.KindFunction, "todo-tunnel"), "the key ends the wait")
+	h.markAllReady()
+	require.Zero(t, pass(), "nothing waits any more")
+
+	h.edit(func(a *v1.App) { a.Spec.Secrets[len(a.Spec.Secrets)-1].Deletion = v1.DeletionDelete })
+	pass()
+	require.Len(t, h.get(v1.KindSecret, "todo-outputs").(*v1.Secret).OwnerReferences, 2, "deletion: delete adds the cascading reference")
+}
+
 // Decision 2: a pre-hook Function is written as before, so it never waits for a stack's outputs.
 func TestPreHookNeverWaitsForOutputs(t *testing.T) {
 	h := newHooked(t, nil)
-	h.putOutputs(v1.JobOwner("todo-tf"), nil)
+	h.putOutputs(v1.JobOwner("todo-tf"))
 	h.create(hookedTodo("1.0.0", func(a *v1.App) {
 		withOutputs(a)
 		a.Spec.Functions[1].Bindings.Secret = []v1.ObjectName{"todo-outputs"}
@@ -219,7 +261,7 @@ func TestOtherSecretStillStops(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, nil)
 			if tc.create {
-				h.putOutputs(tc.owner, nil)
+				h.putOutputs(tc.owner)
 			}
 			h.create(todoApp(func(a *v1.App) {
 				withOutputs(a)
@@ -244,12 +286,12 @@ func TestOtherSecretStillStops(t *testing.T) {
 // app.upgradeTimeout; a wait that ends after the switch sets nothing, and an older end never moves a newer deadline.
 func TestLagEndRestartsTheDeadline(t *testing.T) {
 	h := newHarness(t, nil)
-	h.putOutputs(v1.JobOwner("todo-tf"), nil)
+	h.putOutputs(v1.JobOwner("todo-tf"))
 	h.create(todoApp(withOutputs))
 	h.reconcile()
 	h.markReadyBut("todo-api", "todo-tunnel")
 	h.clk.Advance(4 * time.Minute)
-	h.putOutputs(v1.JobOwner("todo-tf"), frpToken())
+	h.putOutputs(v1.JobOwner("todo-tf"), "FRP_TOKEN")
 	h.reconcile()
 	ended := h.clk.Now()
 	require.NotNil(t, h.get(v1.KindFunction, "todo-tunnel"))
@@ -273,7 +315,7 @@ func TestLagEndRestartsTheDeadline(t *testing.T) {
 	h.markAllReady()
 	h.reconcile()
 	require.Equal(t, v1.ObjectName("todo-3"), h.app().Status.CurrentRevision)
-	h.putOutputs(v1.JobOwner("todo-tf"), map[string][]byte{"FRP_TOKEN": []byte("t"), "FRP_ADDR": []byte("a")})
+	h.putOutputs(v1.JobOwner("todo-tf"), "FRP_TOKEN", "FRP_ADDR")
 	h.reconcile()
 	require.True(t, time.Time(*h.app().Status.LagEndedAt).Equal(ended), "a wait that ends after the switch sets nothing")
 
@@ -303,12 +345,12 @@ func (s *conflictOnce) Update(ctx context.Context, o v1.Object) (v1.Object, erro
 func TestLagEndSurvivesACutPass(t *testing.T) {
 	st := &conflictOnce{Store: store.New(memory.New())}
 	h := newHarness(t, st)
-	h.putOutputs(v1.JobOwner("todo-tf"), nil)
+	h.putOutputs(v1.JobOwner("todo-tf"))
 	h.create(todoApp(withOutputs))
 	h.reconcile()
 	h.markReadyBut("todo-api", "todo-tunnel")
 	h.reconcile()
-	h.putOutputs(v1.JobOwner("todo-tf"), frpToken())
+	h.putOutputs(v1.JobOwner("todo-tf"), "FRP_TOKEN")
 	st.armed.Store(true)
 	h.clk.Advance(time.Minute)
 	h.reconcile()
@@ -330,7 +372,7 @@ func TestLagEndSurvivesACutPass(t *testing.T) {
 func TestPostHookWaitsForEveryLaggingPart(t *testing.T) {
 	h := newHooked(t, nil)
 	h.stacks()
-	h.putOutputs(v1.JobOwner("todo-tf"), nil)
+	h.putOutputs(v1.JobOwner("todo-tf"))
 	h.create(todoApp(func(a *v1.App) {
 		withStack(a)
 		withOutputs(a)
@@ -352,7 +394,7 @@ func TestPostHookWaitsForEveryLaggingPart(t *testing.T) {
 	h.stackAnswers("")
 	pass("no call while the reader lags")
 
-	h.putOutputs(v1.JobOwner("todo-tf"), frpToken())
+	h.putOutputs(v1.JobOwner("todo-tf"), "FRP_TOKEN")
 	pass("no call in the pass that writes the reader")
 	require.NotNil(t, h.get(v1.KindFunction, "todo-tunnel"))
 	pass("no call while the reader is Pending, though nothing lags")
@@ -396,7 +438,7 @@ func TestHandEditOfALaggingStackIsASelfHeal(t *testing.T) {
 func TestPruneWaitsForLagging(t *testing.T) {
 	h := newHarness(t, nil)
 	h.stacks()
-	h.putOutputs(v1.JobOwner("todo-tf"), nil)
+	h.putOutputs(v1.JobOwner("todo-tf"))
 	h.install(todoApp(func(a *v1.App) {
 		a.Spec.Routes = append(a.Spec.Routes, v1.AppRoute{Name: "todo-legacy", RouteSpec: v1.RouteSpec{
 			Rules: []v1.RouteRule{{Path: "/legacy", Backend: v1.RouteBackend{Function: "todo-api"}}},
@@ -413,7 +455,7 @@ func TestPruneWaitsForLagging(t *testing.T) {
 	require.NotNil(t, h.get(v1.KindRoute, "todo-legacy"), "a reader lags: the dropped Route stays")
 	require.Equal(t, v1.AppChild{Kind: v1.KindRoute, Name: "todo-legacy", State: v1.AppChildPruning}, h.child(v1.KindRoute, "todo-legacy"))
 
-	h.putOutputs(v1.JobOwner("todo-tf"), frpToken())
+	h.putOutputs(v1.JobOwner("todo-tf"), "FRP_TOKEN")
 	h.edit(withStack)
 	h.reconcile()
 	h.markReadyBut("todo-stack")
@@ -431,7 +473,7 @@ func TestPruneWaitsForLagging(t *testing.T) {
 // any part; a Secret no Job of the App owns still shows its stop.
 func TestPlanListsTheWaitingParts(t *testing.T) {
 	h := newHarness(t, nil)
-	h.putOutputs(v1.JobOwner("todo-tf"), nil)
+	h.putOutputs(v1.JobOwner("todo-tf"))
 	plan := h.plan(todoApp(withOutputs))
 	require.Contains(t, plan.Parts, v1.PlanPart{Kind: v1.KindFunction, Name: "todo-tunnel", Action: v1.PlanCreate})
 	require.Contains(t, plan.Parts, v1.PlanPart{Kind: v1.KindJob, Name: "todo-tf", Action: v1.PlanCreate})
@@ -439,7 +481,7 @@ func TestPlanListsTheWaitingParts(t *testing.T) {
 		require.Empty(t, l.Reason, "no stop: %+v", l)
 	}
 
-	h.putOutputs(v1.JobOwner("elsewhere"), nil)
+	h.putOutputs(v1.JobOwner("elsewhere"))
 	require.Equal(t, []v1.PlanPart{{Kind: v1.KindSecret, Name: "todo-outputs", Reason: "SecretKeyMissing"}},
 		h.plan(todoApp(withOutputs)).Parts)
 }

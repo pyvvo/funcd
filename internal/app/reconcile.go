@@ -40,9 +40,11 @@ const op = "app.Reconcile"
 
 // Deps are the reconciler's dependencies; Store and Purger are required.
 type Deps struct {
-	Store  store.Store
-	Purger gc.BucketPurger
-	Logger *slog.Logger
+	Store store.Store
+	// StoreKeys reports the keys a Store holds, for a declared one (ADR-0379 Decision 11); nil ⇒ no Store holds any.
+	StoreKeys ownedstore.StoreKeys
+	Purger    gc.BucketPurger
+	Logger    *slog.Logger
 	// Clock reads every time of the rollout record (ADR-0200); nil ⇒ clock.System().
 	Clock clock.Clock
 	// UpgradeTimeout is app.upgradeTimeout, the time from a stamp to its switch; 0 ⇒ 5m.
@@ -123,7 +125,7 @@ func NewReconciler(d Deps) (*Reconciler, error) {
 		clk = clock.System()
 	}
 	return &Reconciler{
-		reader:            reader{store: d.Store},
+		reader:            reader{store: d.Store, keys: d.StoreKeys},
 		purger:            d.Purger,
 		log:               log.With("component", "app"),
 		clock:             clk,
@@ -194,6 +196,11 @@ func entries(a *v1.App) []entry {
 	}
 	for i, e := range s.SQL {
 		add("sql", v1.KindSQLDatabase, i, e.Name, e.Ref, e.Deletion)
+	}
+	for i, d := range s.Secrets {
+		if d.Defines() {
+			add("secrets", v1.KindSecret, i, d.Name, "", d.Deletion)
+		}
 	}
 	for i, e := range s.OIDCClients {
 		add("oidcClients", v1.KindOIDCClient, i, e.Name, e.Ref, "")
@@ -569,12 +576,12 @@ func desired(a *v1.App, parts map[v1.ObjectRef]v1.Object, e entry) v1.Object {
 
 // checkSecrets returns the stop of the first gap Decision 2 does not let through (ADR-0357), and the Secrets it does,
 // by name: the stop of the first declared Secret of the App's namespace that is missing (SecretNotFound) or lacks a
-// declared key in spec.data (SecretKeyMissing, naming the first missing key), nil when every one is complete
-// (ADR-0213 Decision 8), but one that exists, lacks a key and whose spec.owner is a Job the App's jobs name, by name
-// or by ref, stops no pass. It reads through the check every declarer shares (ownedstore.SecretGaps) and tests key
+// declared key (SecretKeyMissing, naming the first missing key), nil when every one is complete (ADR-0213 Decision 8),
+// but a Store that lacks a key and whose owner is a Job the App's jobs name, by name or by ref, stops no pass, whether
+// it exists yet or not. It reads through the check every declarer shares (ownedstore.SecretGaps) and tests key
 // membership only, so no value enters a stop, a status or a log line. It only reads.
 func (r reader) checkSecrets(ctx context.Context, a *v1.App) (*stop, map[v1.ObjectName]ownedstore.SecretGap, error) {
-	gaps, err := ownedstore.SecretGaps(ctx, r.store, a.Namespace, a.Spec.Secrets)
+	gaps, err := ownedstore.SecretGaps(ctx, r.store, r.keys, a.Namespace, a.Spec.Secrets)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -632,8 +639,13 @@ func waitingParts(a *v1.App, through map[v1.ObjectName]ownedstore.SecretGap) map
 // Decision 2): the write that ends that wait, the first after it, is no self-heal.
 func endsWait(a *v1.App, kind v1.Kind, name v1.ObjectName) bool {
 	return slices.ContainsFunc(a.Status.Children, func(c v1.AppChild) bool {
-		return c.State == v1.AppChildLagging && sameLine(c, kind, name) && strings.HasPrefix(c.Reason, ownedstore.ReasonSecretKeyMissing+": ")
+		return waitsForKey(c) && sameLine(c, kind, name)
 	})
+}
+
+// waitsForKey reports a part that lags for a key of a Store that one of the App's Jobs writes (ADR-0357 Decision 2).
+func waitsForKey(c v1.AppChild) bool {
+	return c.State == v1.AppChildLagging && strings.HasPrefix(c.Reason, ownedstore.ReasonSecretKeyMissing+": ")
 }
 
 // write creates desired, or updates cur with desired's spec, owner references and resource group when one of them
@@ -690,6 +702,7 @@ func sameSpec(a, b v1.Object) (bool, error) {
 // reader is the store reads the pass and the Planner share (ADR-0220 Decision 5).
 type reader struct {
 	store store.Store
+	keys  ownedstore.StoreKeys
 }
 
 func (r reader) get(ctx context.Context, kind v1.Kind, ns v1.NamespaceName, name v1.ObjectName) (v1.Object, error) {
@@ -722,8 +735,9 @@ func ownerRefs(a *v1.App, kind v1.Kind, deletion v1.DeletionPolicy) []v1.OwnerRe
 	return ownedstore.Refs(a, deletion)
 }
 
+// isStore reports a kind whose parts hold data; an App's only Secret part is a Store (ADR-0379 Decision 8).
 func isStore(kind v1.Kind) bool {
-	return kind == v1.KindKVStore || kind == v1.KindBucket || kind == v1.KindSQLDatabase
+	return kind == v1.KindKVStore || kind == v1.KindBucket || kind == v1.KindSQLDatabase || kind == v1.KindSecret
 }
 
 // owned reports whether the App may write obj (Decision 4): a store needs this incarnation's marker; another part a

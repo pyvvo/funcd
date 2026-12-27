@@ -748,10 +748,12 @@ func secretResource(ctx context.Context, r MetaReader, resource auth.EntityRef, 
 	if !ok {
 		return nil, false, fault.Internalf(op, "object %q is not a Secret", resource.Name)
 	}
-	var listed []cedartypes.EntityUID
-	if writers != nil {
-		listed = writers.SecretWriters(ctx, resource.Namespace, string(resource.Name))
+	if sec.IsStore() {
+		var listed []cedartypes.EntityUID
+		if writers != nil {
+			listed = writers.SecretWriters(ctx, resource.Namespace, string(resource.Name))
+		}
+		addOwnerAndWriters(attrs, sec.Namespace, sec.Spec.Owner, listed)
 	}
-	addOwnerAndWriters(attrs, sec.Namespace, sec.Spec.Owner, listed)
 	return cedartypes.EntityMap{uid: {UID: uid, Attributes: cedartypes.NewRecord(attrs)}}, true, nil
 }

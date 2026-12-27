@@ -412,8 +412,8 @@ func appPairs() []gc.Pair {
 	var out []gc.Pair
 	for _, k := range []v1.Kind{
 		v1.KindFunction, v1.KindJob, v1.KindWorkflow, v1.KindEventSource, v1.KindSensor, v1.KindRoute, v1.KindSite,
-		v1.KindLake, v1.KindBackupSchedule, v1.KindOIDCClient, v1.KindKVStore, v1.KindSQLDatabase, v1.KindAddonObject,
-		v1.KindBucket, v1.KindConfigMap,
+		v1.KindLake, v1.KindBackupSchedule, v1.KindOIDCClient, v1.KindKVStore, v1.KindSQLDatabase, v1.KindSecret,
+		v1.KindAddonObject, v1.KindBucket, v1.KindConfigMap,
 	} {
 		out = append(out, gc.Pair{Owner: v1.KindApp, Child: k})
 	}
@@ -429,14 +429,14 @@ func rootEntryPairs() []gc.Pair {
 		{Owner: v1.KindAddonObject, Child: v1.KindFunction},
 		{Owner: v1.KindOIDCProvider, Child: v1.KindSecret}, {Owner: v1.KindOIDCClient, Child: v1.KindSecret},
 		{Owner: v1.KindFunction, Child: v1.KindLake}, {Owner: v1.KindFunction, Child: v1.KindKVStore},
-		{Owner: v1.KindFunction, Child: v1.KindSQLDatabase}, {Owner: v1.KindFunction, Child: v1.KindBucket},
+		{Owner: v1.KindFunction, Child: v1.KindSQLDatabase}, {Owner: v1.KindFunction, Child: v1.KindSecret}, {Owner: v1.KindFunction, Child: v1.KindBucket},
 		{Owner: v1.KindFunction, Child: v1.KindConfigMap}, {Owner: v1.KindSite, Child: v1.KindBucket},
 		{Owner: v1.KindJob, Child: v1.KindLake}, {Owner: v1.KindJob, Child: v1.KindKVStore},
-		{Owner: v1.KindJob, Child: v1.KindSQLDatabase}, {Owner: v1.KindJob, Child: v1.KindBucket},
+		{Owner: v1.KindJob, Child: v1.KindSQLDatabase}, {Owner: v1.KindJob, Child: v1.KindSecret}, {Owner: v1.KindJob, Child: v1.KindBucket},
 		{Owner: v1.KindJob, Child: v1.KindConfigMap},
 		{Owner: v1.KindWorkflow, Child: v1.KindBucket},
 		{Owner: v1.KindLake, Child: v1.KindBucket}, {Owner: v1.KindLake, Child: v1.KindConfigMap},
-		{Owner: v1.KindWorkflow, Child: v1.KindSQLDatabase}, {Owner: v1.KindWorkflow, Child: v1.KindLake},
+		{Owner: v1.KindWorkflow, Child: v1.KindSQLDatabase}, {Owner: v1.KindWorkflow, Child: v1.KindSecret}, {Owner: v1.KindWorkflow, Child: v1.KindLake},
 		{Owner: v1.KindWorkflow, Child: v1.KindConfigMap},
 	}
 }
@@ -996,5 +996,6 @@ func TestPairsOrderAppConfigMapAfterBucket(t *testing.T) {
 	at := slices.Index(pairs, gc.Pair{Owner: v1.KindApp, Child: v1.KindConfigMap})
 	require.Equal(t, slices.Index(pairs, gc.Pair{Owner: v1.KindApp, Child: v1.KindBucket})+1, at)
 	require.Equal(t, at+1, slices.Index(pairs, gc.Pair{Owner: v1.KindApp, Child: v1.KindAppRevision}))
-	require.NotContains(t, pairs, gc.Pair{Owner: v1.KindApp, Child: v1.KindSecret}, "the App never owns a Secret")
+	require.Less(t, slices.Index(pairs, gc.Pair{Owner: v1.KindApp, Child: v1.KindFunction}), slices.Index(pairs, gc.Pair{Owner: v1.KindApp, Child: v1.KindSecret}),
+		"what uses an App's Store goes before it")
 }

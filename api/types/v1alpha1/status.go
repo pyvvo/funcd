@@ -59,7 +59,7 @@ func (cs Conditions) Get(t ConditionType) (Condition, bool) {
 }
 
 // Status is the shared status base embedded by kinds with observed state.
-// Pure-data/policy kinds (ConfigMap, Secret, Grant, EgressPolicy) do not have status.
+// Pure-data/policy kinds (ConfigMap, Grant, EgressPolicy) do not have status, nor does a config Secret.
 type Status struct {
 	Phase              Phase      `json:"phase,omitempty" doc:"Where the object is in its lifecycle."`
 	ObservedGeneration int64      `json:"observedGeneration,omitempty" doc:"The generation of the spec that funcd last acted on."`

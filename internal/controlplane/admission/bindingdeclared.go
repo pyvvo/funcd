@@ -361,7 +361,7 @@ func stepUndeclared(u undeclared, path string, b v1.FunctionBindings) error {
 type functionStoreOwner struct{}
 
 // NewFunctionStoreOwnerAdmission returns the Mutating admission "function-store-owner": an omitted owner of a table, a
-// prefix or a database that a Function or a Job defines at its root becomes that workload, named with its kind
+// prefix, a database or a Store that a Function or a Job defines at its root becomes that workload, named with its kind
 // (Decision 4, ADR-0351 Decision 3), and a bindings.config entry naming a ConfigMap it defines becomes that ConfigMap's
 // stored name (Decision 5), also when it names an earlier stored name of it, so the environment, the pool key and the
 // GC read the name that holds the data.
@@ -378,18 +378,18 @@ func (functionStoreOwner) Admit(_ context.Context, req Request) (v1.Object, erro
 	switch o := req.Object.(type) {
 	case *v1.Function:
 		s := &o.Spec
-		ownStores(v1.FunctionOwner(o.Name), s.KVStores, s.SQLDatabases)
+		ownStores(v1.FunctionOwner(o.Name), s.KVStores, s.SQLDatabases, s.SecretDeclarations)
 		ownDefined(v1.FunctionOwner(o.Name), s.Buckets, s.ConfigMaps, s.Bindings.Config)
 	case *v1.Job:
 		s := &o.Spec
-		ownStores(v1.JobOwner(o.Name), s.KVStores, s.SQLDatabases)
+		ownStores(v1.JobOwner(o.Name), s.KVStores, s.SQLDatabases, s.SecretDeclarations)
 		ownDefined(v1.JobOwner(o.Name), s.Buckets, s.ConfigMaps, s.Bindings.Config)
 	}
 	return req.Object, nil
 }
 
-// ownStores writes owner into each omitted owner of a table of a store, and of a database, defined by name.
-func ownStores(owner v1.WorkloadRef, kvs []v1.KVStoreEntry, dbs []v1.SQLDatabaseEntry) {
+// ownStores writes owner into each omitted owner of a table of a store, of a database and of a Store, defined by name.
+func ownStores(owner v1.WorkloadRef, kvs []v1.KVStoreEntry, dbs []v1.SQLDatabaseEntry, secrets []v1.SecretDeclaration) {
 	for i := range kvs {
 		if kvs[i].Name == "" {
 			continue
@@ -402,6 +402,11 @@ func ownStores(owner v1.WorkloadRef, kvs []v1.KVStoreEntry, dbs []v1.SQLDatabase
 	}
 	for i := range dbs {
 		if d := &dbs[i]; d.Name != "" && d.Owner.IsZero() {
+			d.Owner = owner
+		}
+	}
+	for i := range secrets {
+		if d := &secrets[i]; d.Defines() && d.Owner.IsZero() {
 			d.Owner = owner
 		}
 	}
