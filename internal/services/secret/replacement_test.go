@@ -611,11 +611,12 @@ func (b *badBlock) GetEntry(ctx context.Context, key string) (kvstore.Entry, boo
 	return b.racingKV.GetEntry(ctx, key)
 }
 
-// ADR-0380 Decision 4: a value that the engine cannot read is named in the log, and one pass moves all the others.
+// ADR-0380 Decision 4: a value that the engine cannot read is named in the log, and one pass moves all the others. It
+// runs on Badger, whose reads end with their context, as the memory driver's do not.
 func TestReplacementGoesOnPastAValueItCannotMove(t *testing.T) {
 	t.Parallel()
 	const values = 100
-	r := newChangeRig(t, kvmemory.New())
+	r := newChangeRig(t, openBadger(t, t.TempDir()))
 	old := sealerOf(t, secretsvc.ModeSealed, onlyK1())
 	r.fill(t, onlyK1(), old)
 	for i := range values {
@@ -644,4 +645,48 @@ func TestReplacementGoesOnPastAValueItCannotMove(t *testing.T) {
 	require.Contains(t, logs.String(), "bad block")
 	require.NoError(t, r.kv.Delete(t.Context(), bad))
 	require.Len(t, r.opens(t, onlyK2()), values-1+3, "every other value moved")
+}
+
+// brokenOnce is a metastore whose first pass over its Secrets fails.
+type brokenOnce struct {
+	store.KeyReplacer
+	calls atomic.Int64
+}
+
+func (b *brokenOnce) Reseal(ctx context.Context, kind v1.Kind) (int, error) {
+	if b.calls.Add(1) == 1 {
+		return 0, fault.Internalf("test", "bad block")
+	}
+	return b.KeyReplacer.Reseal(ctx, kind)
+}
+
+// ADR-0380 Decision 4: while a config Secret could not move, the change goes on and its log says so, though every value
+// of a Store has moved.
+func TestReplacementWaitsForTheMetastore(t *testing.T) {
+	t.Parallel()
+	r := newChangeRig(t, kvmemory.New())
+	r.fill(t, onlyK1(), sealerOf(t, secretsvc.ModeSealed, onlyK1()))
+	logs := &syncBuffer{}
+	d := r.deps(t, k1ToK2(), logs)
+	broken := &brokenOnce{KeyReplacer: d.Metastore}
+	d.Metastore = broken
+	ctx, stop := context.WithCancel(t.Context())
+	change := secretsvc.NewReplacement(k1ToK2())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		change.Run(ctx, d) // the next pass is a minute away
+	}()
+	require.Eventually(t, func() bool { return strings.Contains(logs.String(), "keep secrets.previous") }, 10*time.Second, time.Millisecond)
+	stop()
+	<-done
+	require.True(t, change.Pending())
+	require.Contains(t, logs.String(), "bad block")
+	require.NotContains(t, logs.String(), nothingLeft)
+	require.NoError(t, secretsvc.CheckKeys(t.Context(), r.kv, onlyK2()), "the Stores' values moved")
+
+	change.Run(t.Context(), d)
+	require.False(t, change.Pending())
+	require.Contains(t, logs.String(), nothingLeft)
+	require.Len(t, r.opens(t, onlyK2()), 3)
 }
