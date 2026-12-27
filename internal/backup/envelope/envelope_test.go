@@ -29,6 +29,7 @@ import (
 	"github.com/pyvvo/funcd/internal/backup/envelope"
 	"github.com/pyvvo/funcd/internal/backup/escrow"
 	"github.com/pyvvo/funcd/internal/blob/gocloud"
+	"github.com/pyvvo/funcd/internal/platform/config"
 	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	"github.com/pyvvo/funcd/internal/snapshot"
 	"github.com/pyvvo/funcd/internal/store"
@@ -168,8 +169,8 @@ func TestScenarioSealedToRecipients(t *testing.T) {
 	t.Parallel()
 	a, b, c := x25519(t), x25519(t), x25519(t)
 	s, _ := newSealer(t, envelope.Config{
-		Recipients: []string{recipientsFile(t, a.Recipient().String()), recipientsFile(t, b.Recipient().String())},
-		SecretsKey: randomKey(t), Master: randomKey(t),
+		Recipients:  []string{recipientsFile(t, a.Recipient().String()), recipientsFile(t, b.Recipient().String())},
+		SecretsKeys: aesgcm.Keys{Current: randomKey(t)}, Master: randomKey(t),
 	})
 	dir := t.TempDir()
 	big := rec("m2", strings.Repeat("x", 9<<20))
@@ -225,7 +226,7 @@ func TestScenarioRecipientsRequired(t *testing.T) {
 		"x25519 and hybrid": {recipientsFile(t, a), recipientsFile(t, h)},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := envelope.New(envelope.Config{Recipients: files, SecretsKey: []byte("k"), Logger: slog.New(slog.DiscardHandler)})
+			_, err := envelope.New(envelope.Config{Recipients: files, SecretsKeys: aesgcm.Keys{Current: []byte("k")}, Logger: slog.New(slog.DiscardHandler)})
 			require.Equal(t, fault.Invalid, fault.KindOf(err), "%v", err)
 			require.ErrorContains(t, err, recipientsKey)
 		})
@@ -242,7 +243,7 @@ func TestScenarioPlaintextSecretsRefused(t *testing.T) {
 	require.ErrorContains(t, err, "secrets.encryptionKeyFile")
 
 	key := randomKey(t)
-	s, logs := newSealer(t, envelope.Config{None: true, SecretsKey: key})
+	s, logs := newSealer(t, envelope.Config{None: true, SecretsKeys: aesgcm.Keys{Current: key}})
 	require.Nil(t, s.Seal())
 	require.Contains(t, logs.String(), "every record but Secret values leaves in plaintext")
 
@@ -273,7 +274,7 @@ func TestScenarioManifestNamesKeys(t *testing.T) {
 	t.Parallel()
 	k, mk := randomKey(t), keyWithFloatFingerprint(t)
 	a, b := x25519(t).Recipient().String(), x25519(t).Recipient().String()
-	s, logs := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, a, b)}, SecretsKey: k, Master: mk})
+	s, logs := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, a, b)}, SecretsKeys: aesgcm.Keys{Current: k}, Master: mk})
 	dir := t.TempDir()
 	m, err := openTarget(t, dir).Write(context.Background(), source{records: []snapshot.Record{rec("e", "v")}},
 		source{version: timeline + "-7", records: []snapshot.Record{rec("m", "v")}}, source{}, backup.WriteOptions{Seal: s.Seal(), Keys: s.Keys()})
@@ -323,8 +324,8 @@ func TestScenarioManifestNamesKeys(t *testing.T) {
 func TestScenarioRecipientsChange(t *testing.T) {
 	t.Parallel()
 	a, b, c := x25519(t), x25519(t), x25519(t)
-	ab, _ := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, a.Recipient().String(), b.Recipient().String())}, SecretsKey: []byte("k")})
-	ac, _ := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, a.Recipient().String(), c.Recipient().String())}, SecretsKey: []byte("k")})
+	ab, _ := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, a.Recipient().String(), b.Recipient().String())}, SecretsKeys: aesgcm.Keys{Current: []byte("k")}})
+	ac, _ := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, a.Recipient().String(), c.Recipient().String())}, SecretsKeys: aesgcm.Keys{Current: []byte("k")}})
 	dir := t.TempDir()
 	tg := openTarget(t, dir)
 	var ms []backup.Manifest
@@ -376,11 +377,11 @@ func TestNewRules(t *testing.T) {
 		errHas  []string
 		warnHas string
 	}{
-		{name: "none with recipients", cfg: envelope.Config{None: true, Recipients: []string{pair}, SecretsKey: []byte("k")},
+		{name: "none with recipients", cfg: envelope.Config{None: true, Recipients: []string{pair}, SecretsKeys: aesgcm.Keys{Current: []byte("k")}},
 			errHas: []string{"backup.encryption.none", recipientsKey}},
 		{name: "none without a secrets key", cfg: envelope.Config{None: true}, errHas: []string{"backup.encryption.none", "secrets.encryptionKeyFile"}},
 		{name: "none under NoSecrets", cfg: envelope.Config{None: true, NoSecrets: true}, warnHas: "every record leaves in plaintext"},
-		{name: "none with a secrets key", cfg: envelope.Config{None: true, SecretsKey: []byte("k")}, warnHas: "every record but Secret values leaves in plaintext"},
+		{name: "none with a secrets key", cfg: envelope.Config{None: true, SecretsKeys: aesgcm.Keys{Current: []byte("k")}}, warnHas: "every record but Secret values leaves in plaintext"},
 		{name: "recipients without a secrets key", cfg: envelope.Config{Recipients: []string{pair}}, warnHas: "envelope alone protects Secret values"},
 		{name: "recipients under NoSecrets", cfg: envelope.Config{Recipients: []string{pair}, NoSecrets: true}},
 		{name: "a missing file", cfg: envelope.Config{Recipients: []string{filepath.Join(t.TempDir(), "absent")}}, errHas: []string{recipientsKey, "absent"}},
@@ -435,14 +436,14 @@ func TestKeysSortedAndDistinct(t *testing.T) {
 	require.Equal(t, want, s.Keys().Recipients, "Keys returns a copy")
 }
 
-// none records both fingerprints and no recipient, and CheckSecretsKey passes with that key.
+// none records both fingerprints and no recipient, and CheckSecretsKeys passes with that key.
 func TestKeysWhenNone(t *testing.T) {
 	k, mk := randomKey(t), randomKey(t)
-	s, _ := newSealer(t, envelope.Config{None: true, SecretsKey: k, Master: mk})
+	s, _ := newSealer(t, envelope.Config{None: true, SecretsKeys: aesgcm.Keys{Current: k}, Master: mk})
 	keys := s.Keys()
 	require.Equal(t, backup.Keys{SecretsKey: envelope.Fingerprint(k), MasterSecret: envelope.Fingerprint(mk)}, keys)
 	require.Nil(t, keys.Recipients)
-	require.NoError(t, escrow.CheckSecretsKey(backup.Manifest{Keys: keys}, k, ""))
+	require.NoError(t, escrow.CheckSecretsKeys(keys, aesgcm.Keys{Current: k}, ""))
 }
 
 // A manifest naming no recipient reads its files as is; a seal that disagrees with the manifest is refused.
@@ -496,7 +497,7 @@ func TestIdentityMatchesRecipientFingerprint(t *testing.T) {
 					lines, secrets = append(lines, id.Recipient().String()), append(secrets, id.String())
 				}
 			}
-			s, _ := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, lines...)}, SecretsKey: []byte("k")})
+			s, _ := newSealer(t, envelope.Config{Recipients: []string{recipientsFile(t, lines...)}, SecretsKeys: aesgcm.Keys{Current: []byte("k")}})
 			ids, err := envelope.ReadIdentities([]string{writeFile(t, "# operator\n"+secrets[1]+"\n")})
 			require.NoError(t, err)
 			unseal, err := envelope.Opener(ids)(s.Keys().Recipients)
@@ -579,4 +580,80 @@ func TestParse(t *testing.T) {
 	}
 	_, err = envelope.ParseIdentities("AGE_IDENTITY", strings.NewReader("not an identity"))
 	require.Equal(t, fault.Invalid, fault.KindOf(err))
+}
+
+// ADR-0380 Decision 6: a manifest names the previous Secrets key, or that there was none, while a stored value may need
+// it: the sealer asks at each backup. With nobody to ask, as in funcd upgrade, it names what is configured.
+func TestSealerNamesThePreviousKeyWhilePending(t *testing.T) {
+	t.Parallel()
+	k1, k2 := randomKey(t), randomKey(t)
+	f1, f2 := envelope.Fingerprint(k1), envelope.Fingerprint(k2)
+	for name, tc := range map[string]struct {
+		keys           aesgcm.Keys
+		pending, ended backup.Keys
+	}{
+		"another key":   {aesgcm.Keys{Current: k2, Previous: k1}, backup.Keys{SecretsKey: f2, PreviousSecretsKey: f1}, backup.Keys{SecretsKey: f2}},
+		"the first key": {aesgcm.Keys{Current: k2, PreviousNone: true}, backup.Keys{SecretsKey: f2, PreviousSecretsKey: "none"}, backup.Keys{SecretsKey: f2}},
+		"no change":     {aesgcm.Keys{Current: k2}, backup.Keys{SecretsKey: f2}, backup.Keys{SecretsKey: f2}},
+	} {
+		recipients := []string{recipientsFile(t, x25519(t).Recipient().String(), x25519(t).Recipient().String())}
+		going := true
+		s, logs := newSealer(t, envelope.Config{Recipients: recipients, SecretsKeys: tc.keys, Pending: func() bool { return going }})
+		of := func(k backup.Keys) backup.Keys {
+			return backup.Keys{SecretsKey: k.SecretsKey, PreviousSecretsKey: k.PreviousSecretsKey}
+		}
+		require.Equal(t, tc.pending, of(s.Keys()), name)
+		going = false
+		require.Equal(t, tc.ended, of(s.Keys()), name)
+		require.NotContains(t, logs.String(), hex.EncodeToString(k1), name)
+		offline, _ := newSealer(t, envelope.Config{Recipients: recipients, SecretsKeys: tc.keys})
+		require.Equal(t, tc.pending, of(offline.Keys()), name)
+	}
+	_, err := envelope.New(envelope.Config{None: true, SecretsKeys: aesgcm.Keys{Current: k2, PreviousNone: true}, Logger: slog.New(slog.DiscardHandler)})
+	require.Equal(t, fault.Invalid, fault.KindOf(err), "an unsealed backup would carry plaintext")
+	require.ErrorContains(t, err, "secrets.previous.none")
+}
+
+// ADR-0380 Decision 1: the key files are read once, each refusal naming its config key and its file, never a key.
+func TestReadSecretsKeys(t *testing.T) {
+	t.Parallel()
+	k1, k2 := randomKey(t), randomKey(t)
+	f1, f2, short := writeFile(t, string(k1)), writeFile(t, string(k2)), writeFile(t, "short")
+	read := func(current, previous string, none bool) (aesgcm.Keys, error) {
+		var cfg config.Config
+		cfg.Secrets.EncryptionKeyFile, cfg.Secrets.Previous.EncryptionKeyFile, cfg.Secrets.Previous.None = current, previous, none
+		return envelope.ReadSecretsKeys(cfg)
+	}
+	for _, tc := range []struct {
+		current, previous string
+		none              bool
+		want              aesgcm.Keys
+	}{
+		{"", "", false, aesgcm.Keys{}},
+		{f2, "", false, aesgcm.Keys{Current: k2}},
+		{f2, f1, false, aesgcm.Keys{Current: k2, Previous: k1}},
+		{f2, "", true, aesgcm.Keys{Current: k2, PreviousNone: true}},
+	} {
+		got, err := read(tc.current, tc.previous, tc.none)
+		require.NoError(t, err)
+		require.Equal(t, tc.want, got)
+	}
+	missing := filepath.Join(t.TempDir(), "missing.key")
+	for name, tc := range map[string]struct {
+		current, previous string
+		wants             []string
+	}{
+		"a missing key":           {missing, "", []string{"secrets.encryptionKeyFile", missing}},
+		"a missing previous key":  {f2, missing, []string{"secrets.previous.encryptionKeyFile", missing}},
+		"a short key":             {short, "", []string{"secrets.encryptionKeyFile", short, "32 bytes"}},
+		"a short previous key":    {f2, short, []string{"secrets.previous.encryptionKeyFile", short, "32 bytes"}},
+		"the same key, two files": {f2, writeFile(t, string(k2)), []string{"secrets.previous", "is the current one"}},
+	} {
+		_, err := read(tc.current, tc.previous, false)
+		require.Equal(t, fault.Invalid, fault.KindOf(err), "%s: %v", name, err)
+		for _, want := range tc.wants {
+			require.ErrorContains(t, err, want, name)
+		}
+		require.NotContains(t, err.Error(), string(k2), name)
+	}
 }

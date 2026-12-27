@@ -30,7 +30,7 @@ type storeRig struct {
 func newStoreRig(t *testing.T, edit func(*secretsvc.ReconcilerDeps)) storeRig {
 	t.Helper()
 	r := storeRig{st: store.New(memory.New()), kv: kvmemory.New()}
-	d := secretsvc.ReconcilerDeps{Store: r.st, KV: r.kv.(kvsvc.PrefixManager), Mode: secretsvc.ModeMemory, Now: time.Now}
+	d := secretsvc.ReconcilerDeps{Store: r.st, KV: r.kv.(kvsvc.PrefixManager), Sealer: sealer(t, secretsvc.ModeMemory), Now: time.Now}
 	if edit != nil {
 		edit(&d)
 	}
@@ -80,7 +80,7 @@ func TestScenarioStoreWaitsForItsServer(t *testing.T) {
 		secretsvc.ModePlain:      {v1.PhaseReady, "", true},
 		secretsvc.ModeMemory:     {v1.PhaseReady, "", false},
 	} {
-		r := newStoreRig(t, func(d *secretsvc.ReconcilerDeps) { d.Mode = mode })
+		r := newStoreRig(t, func(d *secretsvc.ReconcilerDeps) { d.Sealer = sealer(t, mode) })
 		r.create(t, secret("connections", v1.SecretSpec{Type: v1.SecretTypeStore}))
 		r.create(t, secret("bank-api", v1.SecretSpec{Data: map[string][]byte{"K": []byte("v")}}))
 		got := r.pass(t, "connections")
@@ -101,10 +101,10 @@ func TestScenarioStoreWaitsForItsServer(t *testing.T) {
 // A server that gets a key drops a Store's Encrypted condition.
 func TestEncryptedGoesOnceSealed(t *testing.T) {
 	t.Parallel()
-	r := newStoreRig(t, func(d *secretsvc.ReconcilerDeps) { d.Mode = secretsvc.ModePlain })
+	r := newStoreRig(t, func(d *secretsvc.ReconcilerDeps) { d.Sealer = sealer(t, secretsvc.ModePlain) })
 	r.create(t, secret("connections", v1.SecretSpec{Type: v1.SecretTypeStore}))
 	r.pass(t, "connections")
-	sealed, err := secretsvc.NewReconciler(secretsvc.ReconcilerDeps{Store: r.st, Mode: secretsvc.ModeSealed, Now: time.Now})
+	sealed, err := secretsvc.NewReconciler(secretsvc.ReconcilerDeps{Store: r.st, Sealer: sealer(t, secretsvc.ModeSealed), Now: time.Now})
 	require.NoError(t, err)
 	r.Reconciler = sealed
 	_, has := r.pass(t, "connections").Status.Conditions.Get("Encrypted")

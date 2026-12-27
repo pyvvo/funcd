@@ -1,7 +1,9 @@
 package verify_test
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -17,6 +19,7 @@ import (
 	"github.com/pyvvo/funcd/internal/backup/verify"
 	"github.com/pyvvo/funcd/internal/blob"
 	"github.com/pyvvo/funcd/internal/blob/gocloud"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	"github.com/pyvvo/funcd/internal/snapshot"
 )
 
@@ -123,4 +126,48 @@ func TestVerifyNoGeneration(t *testing.T) {
 	res, err := verify.Verify(ctx, verify.Options{Bucket: bucket, Identities: ids, Generation: 1})
 	require.NoError(t, err)
 	require.Equal(t, verify.Result{Generation: 1, Records: 6, Pinned: true}, res)
+}
+
+// ADR-0380 Decision 6: with an escrow set, a generation from within a change of the Secrets key needs both keys in it,
+// and one from a change of plaintext needs the one that it names.
+func TestVerifyLooksForBothSecretsKeys(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
+	k1, k2 := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	escrow := func(keys ...[]byte) string {
+		dir := t.TempDir()
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "secrets"), 0o700))
+		for i, k := range keys {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "secrets", fmt.Sprintf("%d.key", i)), k, 0o600))
+		}
+		return dir
+	}
+	for name, tc := range map[string]struct {
+		named   backup.Keys
+		escrow  string
+		missing string
+	}{
+		"both there":           {envelope.SecretsKeys(aesgcm.Keys{Current: k2, Previous: k1}), escrow(k1, k2), ""},
+		"the old one left out": {envelope.SecretsKeys(aesgcm.Keys{Current: k2, Previous: k1}), escrow(k2), envelope.Fingerprint(k1)},
+		"the new one left out": {envelope.SecretsKeys(aesgcm.Keys{Current: k2, Previous: k1}), escrow(k1), envelope.Fingerprint(k2)},
+		"a first key":          {envelope.SecretsKeys(aesgcm.Keys{Current: k2, PreviousNone: true}), escrow(k2), ""},
+	} {
+		dir := t.TempDir()
+		tg, err := backup.Open(ctx, backup.Config{Target: gocloud.FileURL(dir), DataDir: t.TempDir(), Retention: backup.Retention{Hourly: 48}, Logger: quiet})
+		require.NoError(t, err)
+		_, err = tg.Write(ctx, source{}, source{version: tl + "-7"}, source{}, backup.WriteOptions{Keys: tc.named})
+		require.NoError(t, err)
+		require.NoError(t, tg.Close())
+		bucket, err := gocloud.OpenWith(ctx, gocloud.FileURL(dir), gocloud.OpenOptions{})
+		require.NoError(t, err)
+		res, err := verify.Verify(ctx, verify.Options{Bucket: bucket, EscrowDir: tc.escrow})
+		require.NoError(t, bucket.Close())
+		if tc.missing != "" {
+			require.ErrorContains(t, err, tc.missing, name)
+			continue
+		}
+		require.NoError(t, err, name)
+		require.True(t, res.KeysChecked, name)
+	}
 }

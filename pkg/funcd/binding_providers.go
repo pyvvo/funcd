@@ -828,10 +828,13 @@ type secretsProvider struct {
 	entries  secretsvc.Entries
 	facade   *secretsvc.Facade
 	stores   *secretsvc.Reconciler
+	metaKeys store.KeyReplacer
+	floor    *quota.Floor
 }
 
 var (
 	_ lifecycle.Reclaimer = (*secretsProvider)(nil)
+	_ lifecycle.Runner    = (*secretsProvider)(nil)
 	_ describer           = (*secretsProvider)(nil)
 	_ quotaHook           = (*secretsProvider)(nil)
 	_ admissionHook       = (*secretsProvider)(nil)
@@ -849,10 +852,15 @@ func (s *secretsProvider) Descriptors() []provider.Descriptor {
 
 // build builds the resolver over authz, which sends a workload's secret::read to the PDP and a coarse read to the
 // control plane's authorizer (ADR-0321 Decision 3), then the Stores' entries and the facade over them. New builds it
-// once the PDP exists, before every other provider.
-func (s *secretsProvider) build(authz auth.Authorizer, chk quota.Checker) error {
+// once the PDP exists, before every other provider. A change of the Secrets key needs a metastore that seals again.
+func (s *secretsProvider) build(authz auth.Authorizer, chk quota.Checker, floor *quota.Floor) error {
 	const op = "funcd.New"
 	c := s.cfg
+	s.floor = floor
+	var ok bool
+	if s.metaKeys, ok = c.store.(store.KeyReplacer); !ok && c.secretsReplacement != nil {
+		return fault.Invalidf(op, "a change of the Secrets key needs a metastore of store.New")
+	}
 	var err error
 	if s.resolver, err = secrets.NewResolver(secrets.Deps{Store: c.store, Authorizer: authz, Logger: c.logger}); err != nil {
 		return fault.Wrapf(err, fault.KindOf(err), op, "build secrets resolver")
@@ -870,12 +878,26 @@ func (s *secretsProvider) buildStores(prober *health.Prober, ctrl *controller.Co
 	c := s.cfg
 	prefixMgr, _ := c.kvStore.(kvsvc.PrefixManager)
 	var err error
-	if s.stores, err = secretsvc.NewReconciler(secretsvc.ReconcilerDeps{Store: c.store, KV: prefixMgr, Mode: c.secretStoreMode, Health: prober,
+	if s.stores, err = secretsvc.NewReconciler(secretsvc.ReconcilerDeps{Store: c.store, KV: prefixMgr, Sealer: c.secretStores, Health: prober,
 		Hold: c.gate(), QuarantinePeriod: c.quarantinePeriodOrDefault(), Now: c.quarantineNow, Logger: c.logger}); err != nil {
 		return fault.Wrapf(err, fault.KindOf(err), "funcd.New", "build the Stores' reconciler")
 	}
 	ctrl.Register(v1.KindSecret.GVK(), s.stores)
 	return nil
+}
+
+// Run makes the change of the Secrets key that WithSecretsReplacement names, if any, while the platform serves (ADR-0380
+// Decision 4).
+func (s *secretsProvider) Run(ctx context.Context) {
+	c := s.cfg
+	if c.secretsReplacement == nil {
+		return
+	}
+	d := secretsvc.ReplacementDeps{Metastore: s.metaKeys, KV: c.kvStore, Stores: c.secretStores, Hold: c.gate(), Logger: c.logger}
+	if s.floor != nil {
+		d.Floor = s.floor
+	}
+	c.secretsReplacement.Run(ctx, d)
 }
 
 // Reclaim moves aside the entries of each Store deleted before its reconcile ran, before one of the same name can be

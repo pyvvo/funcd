@@ -41,7 +41,7 @@ func newRenewalRig(t *testing.T, period time.Duration, replicas int, boot time.D
 			funcd.WithS3KeyRotation(period), funcd.WithPacing(funcd.Pacing{
 				SupervisionPeriod: 100 * time.Millisecond, DrainGrace: time.Second,
 				HandOutSettle: 100 * time.Millisecond, DrainPollInterval: 50 * time.Millisecond,
-			}), logger)...)
+			}), funcd.WithFunctionProbeTimeoutForTest(500*time.Millisecond), logger)...)
 	})
 	h.connect(t, p)
 	rig := &renewalRig{shimRig: h, s3Addr: s3Addr}

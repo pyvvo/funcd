@@ -52,15 +52,16 @@ type Report struct {
 }
 
 // Options configure Run and Inspect. Source is the target opened with the operator's restore credential
-// (gocloud.OpenWith); Identities are envelope.ReadIdentities'; SecretsKey is --secrets-key, which only Inspect
-// reads (Run uses secrets.encryptionKeyFile); Out takes the warnings and the credentials a new master changes.
+// (gocloud.OpenWith); Identities are envelope.ReadIdentities'; SecretsKeys are the --secrets-key files, which only
+// Inspect reads (Run uses secrets.encryptionKeyFile and secrets.previous); Out takes the warnings and the credentials a
+// new master changes.
 type Options struct {
 	Config          config.Config
 	Source          blob.Bucket
 	Identities      []age.Identity
 	EscrowDir       string
 	NewMasterSecret bool
-	SecretsKey      []byte
+	SecretsKeys     [][]byte
 	Out             io.Writer
 }
 
@@ -135,24 +136,24 @@ func Run(ctx context.Context, p Point, o Options) (_ Report, err error) {
 	if err != nil {
 		return Report{}, err
 	}
-	key, err := readKey(cfg.Secrets.EncryptionKeyFile)
+	keys, err := envelope.ReadSecretsKeys(cfg)
 	if err != nil {
 		return Report{}, err
 	}
-	if err := escrow.CheckSecretsKey(m, key, o.EscrowDir); err != nil {
-		return Report{}, err
+	if err := escrow.CheckSecretsKeys(m.Keys, keys, o.EscrowDir); err != nil {
+		return Report{}, fault.Wrapf(err, fault.KindOf(err), op, "generation %d", m.Generation)
 	}
 	plan, err := escrow.PlanMaster(m, cfg.S3Gateway.MasterSecretFile, cfg.Storage.DataDir, o.EscrowDir, o.NewMasterSecret)
 	if err != nil {
 		return Report{}, err
 	}
 	var opts []store.Option
-	if key != nil {
-		enc, err := aesgcm.NewAESEncryptor(key)
+	if keys.Current != nil {
+		ring, err := aesgcm.NewKeyring(keys)
 		if err != nil {
-			return Report{}, fault.Wrapf(err, fault.Invalid, op, "secrets.encryptionKeyFile")
+			return Report{}, err
 		}
-		opts = append(opts, store.WithEncryptor([]v1.Kind{v1.KindSecret}, enc))
+		opts = append(opts, store.WithEncryptor([]v1.Kind{v1.KindSecret}, ring))
 	}
 	if !ordered(m.Funcd, version.Version) {
 		o.printf("warning: generation %s/%d was written by funcd %q and this is funcd %q; one is no release version, "+
@@ -191,7 +192,7 @@ func Run(ctx context.Context, p Point, o Options) (_ Report, err error) {
 	if rep.Timeline, err = Timeline(ctx, r.st); err != nil {
 		return Report{}, err
 	}
-	if err = r.canary(ctx, key != nil); err != nil {
+	if err = r.canary(ctx, keys.Current != nil); err != nil {
 		return Report{}, err
 	}
 	if err = r.holdRuns(ctx, &rep); err != nil {
@@ -303,17 +304,6 @@ func emptyDir(op string, d storeDir) (bool, error) {
 	return true, nil
 }
 
-func readKey(path string) ([]byte, error) {
-	if path == "" {
-		return nil, nil
-	}
-	key, err := os.ReadFile(path) //nolint:gosec // the operator's secrets.encryptionKeyFile
-	if err != nil {
-		return nil, fault.Wrapf(err, fault.Invalid, "restore.Run", "read secrets.encryptionKeyFile %s", path)
-	}
-	return key, nil
-}
-
 func (r *restoring) open() error {
 	cfg := r.o.Config
 	var err error
@@ -410,7 +400,7 @@ func Timeline(ctx context.Context, st store.Store) (string, error) {
 	return v.Timeline, nil
 }
 
-// canary reads every restored Secret with the configured key, naming the first that does not open; a generation
+// canary reads every restored Secret with the configured keys, naming the first that does not open; a generation
 // without a Secret checks nothing, which it warns.
 func (r *restoring) canary(ctx context.Context, keyed bool) error {
 	const op = "restore.Run"
@@ -427,8 +417,8 @@ func (r *restoring) canary(ctx context.Context, keyed bool) error {
 		switch {
 		case err == nil:
 		case keyed:
-			return fault.Wrapf(err, fault.Invalid, op, "Secret %s/%s does not open with secrets.encryptionKeyFile: "+
-				"it was written under another key", ref.Namespace, ref.Name)
+			return fault.Wrapf(err, fault.Invalid, op, "Secret %s/%s does not open with secrets.encryptionKeyFile or "+
+				"secrets.previous: it was written under another key", ref.Namespace, ref.Name)
 		default:
 			return fault.Wrapf(err, fault.Invalid, op, "Secret %s/%s is encrypted and secrets.encryptionKeyFile is "+
 				"not set", ref.Namespace, ref.Name)

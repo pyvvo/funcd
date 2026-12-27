@@ -159,8 +159,8 @@ type config struct {
 	store   store.Store
 	kvStore kvstore.KV // the function-facing KV driver (ADR-0066/0069); nil ⇒ in-memory default
 	// how Secrets of type Store keep their values (ADR-0379); the zero ones take none
-	secretStores    secretsvc.Sealer
-	secretStoreMode secretsvc.Mode
+	secretStores       secretsvc.Sealer
+	secretsReplacement *secretsvc.Replacement
 	// kvMaxStoresPerNamespace is the per-namespace KVStore count cap at admission (ADR-0072); 0 ⇒
 	// the default (100); negative disables the quota.
 	kvMaxStoresPerNamespace int
@@ -780,7 +780,7 @@ func (p *Platform) buildControlPlane() error {
 	if err != nil {
 		return fault.Wrapf(err, fault.KindOf(err), op, "build secrets authorizer")
 	}
-	if err := p.secrets.build(secretsAuthz, p.checker); err != nil {
+	if err := p.secrets.build(secretsAuthz, p.checker, p.floor); err != nil {
 		return err
 	}
 	// ADR-0215: the storage probes read a sentinel key of the KV engine and the blob store; the dependency check the

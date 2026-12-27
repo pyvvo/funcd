@@ -15748,5 +15748,20 @@
     "dod_total": 12,
     "report": "docs/reviews/adr-0379-implementation-claude-opus-5-6.md",
     "notes": "pass in round 2, independent subagent review; round 1 found 3 majors and 3 minors (model), all closed: a Lake or add-on object Ready with no engine after a restart, a Workflow Store's owner unchecked, root Stores untested; 1 minor open (model): no test of a failed key lookup as Unavailable; the gate on the final commit is pending"
+  },
+  {
+    "date": "2026-12-27",
+    "adr": "0380",
+    "phase": "implementation",
+    "model": "claude-opus-5-6",
+    "verdict": "pass",
+    "blockers": 0,
+    "majors": 0,
+    "minors": 2,
+    "model_attributed": 2,
+    "dod_passed": 11,
+    "dod_total": 12,
+    "report": "docs/reviews/adr-0380-implementation-claude-opus-5-6.md",
+    "notes": "pass in round 2, independent subagent review; round 1 found 1 blocker, 2 majors and 3 minors (model), all closed: two restore-list tests broken by the new column, a quarantine copy that left plaintext to a later export, a pass that stopped at one value's error; 2 minors open (model): the go-on test passes on the memory driver when the first error cancels, no test of a metastore error in the pass; the gate on the final commit is pending"
   }
 ]

@@ -198,7 +198,7 @@ func writeTree(out io.Writer, gens []restore.Generation) error {
 		}
 	}
 	w := &errWriter{w: out}
-	w.printf("%-36s %-12s %-24s %-14s %s\n", "GENERATION", "CLASS", "AT", "FUNCD", "STATE")
+	w.printf("%-36s %-12s %-24s %-14s %-34s %s\n", "GENERATION", "CLASS", "AT", "FUNCD", "SECRETS KEY", "STATE")
 	var walk func(tl string, depth int)
 	walk = func(tl string, depth int) {
 		rows := byTimeline[tl]
@@ -208,7 +208,8 @@ func writeTree(out io.Writer, gens []restore.Generation) error {
 				at = g.Manifest.At.String()
 			}
 			name := strings.Repeat("  ", depth) + fmt.Sprintf("%s/%d", tl, g.Manifest.Generation)
-			w.printf("%-36s %-12s %-24s %-14s %s\n", name, g.Class, at, cmp.Or(g.Manifest.Funcd, "-"), g.State)
+			w.printf("%-36s %-12s %-24s %-14s %-34s %s\n", name, g.Class, at, cmp.Or(g.Manifest.Funcd, "-"),
+				secretsKeyColumn(g.Manifest.SecretsKey, g.Manifest.PreviousSecretsKey), g.State)
 			if i+1 == len(rows) || rows[i+1].Ref() != g.Ref() {
 				for _, child := range children[g.Ref()] {
 					walk(child, depth+1)
@@ -222,6 +223,15 @@ func writeTree(out io.Writer, gens []restore.Generation) error {
 		}
 	}
 	return w.err
+}
+
+// secretsKeyColumn is the fingerprint of each Secrets key that a backup's manifest names, the previous one after a comma
+// while it was being replaced, so the operator sees which backups still need a key (ADR-0380 Decision 8); "-" for none.
+func secretsKeyColumn(current, previous string) string {
+	if previous == "" {
+		return cmp.Or(current, "-")
+	}
+	return cmp.Or(current, "-") + "," + previous
 }
 
 // writeBlobRows prints the blob mirror's generations (ADR-0208), none when the target holds none.
@@ -277,7 +287,8 @@ type diffReport struct {
 
 func newRestoreInspectCmd(out io.Writer) *cobra.Command {
 	var f restoreFlags
-	var diff, object, secretsKey, output string
+	var diff, object, output string
+	var secretsKeys []string
 	var reveal, kv bool
 	cmd := &cobra.Command{
 		Use:   "inspect <point>",
@@ -296,10 +307,12 @@ func newRestoreInspectCmd(out io.Writer) *cobra.Command {
 				return err
 			}
 			defer done()
-			if secretsKey != "" {
-				if o.SecretsKey, err = os.ReadFile(secretsKey); err != nil { //nolint:gosec // the operator's escrowed key file
-					return fault.Wrapf(err, fault.Invalid, "funcd restore inspect", "read --secrets-key %s", secretsKey)
+			for _, path := range secretsKeys {
+				key, err := os.ReadFile(path) //nolint:gosec // the operator's escrowed key file
+				if err != nil {
+					return fault.Wrapf(err, fault.Invalid, "funcd restore inspect", "read --secrets-key %s", path)
 				}
+				o.SecretsKeys = append(o.SecretsKeys, key)
 			}
 			gens, err := restore.List(ctx, o.Source)
 			if err != nil {
@@ -334,7 +347,8 @@ func newRestoreInspectCmd(out io.Writer) *cobra.Command {
 	f.register(cmd)
 	cmd.Flags().StringVar(&diff, "diff", "", "list per kind the objects added, removed or changed since this point")
 	cmd.Flags().StringVar(&object, "object", "", "print one object, <Kind>/<namespace>/<name>, for `funcdctl apply -f`")
-	cmd.Flags().StringVar(&secretsKey, "secrets-key", "", "the escrowed secrets key file, to decode Secrets (--object)")
+	cmd.Flags().StringArrayVar(&secretsKeys, "secrets-key", nil,
+		"an escrowed secrets key file, to decode Secrets (--object); one per key that the generation names (repeatable)")
 	cmd.Flags().BoolVar(&reveal, "reveal-secrets", false, "print Secret values (with --object and --secrets-key)")
 	cmd.Flags().StringVarP(&output, "output", "o", "yaml", "output format: yaml or json")
 	cmd.Flags().BoolVar(&kv, "kv", false, "show a KV point <chain>/<segment> of the kv/ chains")

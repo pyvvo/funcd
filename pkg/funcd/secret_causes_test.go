@@ -11,6 +11,7 @@ import (
 	"github.com/pyvvo/funcd/internal/kvstore"
 	"github.com/pyvvo/funcd/internal/quota"
 	"github.com/pyvvo/funcd/internal/secrets"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/workernode/local"
 	"github.com/pyvvo/funcd/pkg/funcd"
@@ -59,7 +60,7 @@ func TestSecretCauseMatrix(t *testing.T) {
 	t.Parallel()
 	runCauseMatrix(t, secretCauseRows(secretEnvs{
 		main:    secretCauseEnv(t, funcd.WithKVStore(newUnmeasurableKV())),
-		keyless: secretCauseEnv(t, funcd.WithSecretStores(secretsvc.ModeNoKey, nil)),
+		keyless: secretCauseEnv(t, funcd.WithSecretStores(secretsvc.ModeNoKey, aesgcm.Keys{})),
 		floor:   secretCauseEnv(t, funcd.WithFreeSpaceFloor(func() (int64, error) { return 0, nil }, 1)),
 	}))
 }

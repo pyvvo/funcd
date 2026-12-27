@@ -25,6 +25,7 @@ import (
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	"github.com/pyvvo/funcd/internal/backup"
+	"github.com/pyvvo/funcd/internal/backup/envelope"
 	"github.com/pyvvo/funcd/internal/blob/gocloud"
 	"github.com/pyvvo/funcd/internal/eventing/eventstore"
 	"github.com/pyvvo/funcd/internal/platform/config"
@@ -189,6 +190,20 @@ func TestScenarioUpgradePinsOldState(t *testing.T) {
 		require.Equal(t, "v0.8.0", f.manifest(t, *res.Pin).Funcd)
 		require.Equal(t, "v0.8.0", versionOf(t, f.self+".previous"))
 	})
+}
+
+// ADR-0380 Decision 6: funcd is stopped while the upgrade writes its generation, and nobody knows whether a change of the
+// Secrets key had ended, so the generation names the previous key whenever the configuration does.
+func TestUpgradeNamesThePreviousSecretsKey(t *testing.T) {
+	f := newFixture(t, "v0.8.0")
+	previous := bytes.Repeat([]byte{2}, 32)
+	f.cfg.Secrets.Previous.EncryptionKeyFile = filepath.Join(t.TempDir(), "previous.key")
+	require.NoError(t, os.WriteFile(f.cfg.Secrets.Previous.EncryptionKeyFile, previous, 0o600))
+	res, err := upgrade.Run(context.Background(), f.options(fakeBinary(t, "funcd-0.9.0", "v0.9.0")))
+	require.NoError(t, err, f.out.String())
+	m := f.manifest(t, *res.Pin)
+	require.Equal(t, envelope.Fingerprint(bytes.Repeat([]byte{1}, 32)), m.SecretsKey)
+	require.Equal(t, envelope.Fingerprint(previous), m.PreviousSecretsKey)
 }
 
 // scenario: snapshot-unavailable-stops-upgrade — no backup.target, a failing s3:// probe or an empty metastore

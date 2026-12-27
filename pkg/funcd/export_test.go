@@ -41,6 +41,12 @@ func WithGatewayReadTimeoutForTest(d time.Duration) Option {
 	return func(c *config) error { c.gatewayReadTimeout = d; return nil }
 }
 
+// WithFunctionProbeTimeoutForTest sets how long a worker has to answer a probe, half the supervision period by default and
+// with no public option, so a short period does not read a worker of a loaded host as unready (#1126).
+func WithFunctionProbeTimeoutForTest(d time.Duration) Option {
+	return func(c *config) error { c.functionProbeTimeout = d; return nil }
+}
+
 // SetAnswerRecorderForTest is the test binary's hook of ADR-0329 Decision 4: every platform New builds from then on
 // reports each answer of its control plane and its gateway to record, by operation ID and status. nil stops it. A
 // server never sets it.

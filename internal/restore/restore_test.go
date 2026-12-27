@@ -245,15 +245,15 @@ func TestInspectDiff(t *testing.T) {
 
 	gens, err := restore.List(ctx, s.src)
 	require.NoError(t, err)
-	inspect := func(m backup.Manifest, k []byte) *restore.View {
+	inspect := func(m backup.Manifest, keys ...[]byte) *restore.View {
 		g, err := restore.Resolve(gens, restore.Point{Gen: &backup.GenRef{Timeline: m.Timeline, Generation: m.Generation}})
 		require.NoError(t, err)
-		v, err := restore.Inspect(ctx, g, restore.Options{Source: s.src, SecretsKey: k})
+		v, err := restore.Inspect(ctx, g, restore.Options{Source: s.src, SecretsKeys: keys})
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = v.Close() })
 		return v
 	}
-	from, to := inspect(first, nil), inspect(second, nil)
+	from, to := inspect(first), inspect(second)
 	require.Equal(t, refs("Secret/s", "Secret/u"), to.Secrets)
 	_, err = to.Meta.List(ctx, v1.KindSecret.GVK(), store.ListOptions{})
 	require.Error(t, err, "Secrets do not decode without the key")
@@ -271,6 +271,56 @@ func TestInspectDiff(t *testing.T) {
 
 	g, err := restore.Resolve(gens, restore.Point{Latest: true})
 	require.NoError(t, err)
-	_, err = restore.Inspect(ctx, g, restore.Options{Source: s.src, SecretsKey: bytes.Repeat([]byte{8}, 32)})
+	_, err = restore.Inspect(ctx, g, restore.Options{Source: s.src, SecretsKeys: [][]byte{bytes.Repeat([]byte{8}, 32)}})
 	require.Equal(t, fault.Invalid, fault.KindOf(err))
+}
+
+// ADR-0380 Decision 7: a generation from within a change of the Secrets key names two keys, and an inspection takes one
+// file for each: with one left out it names it, and with both, a diff across the change decodes every Secret.
+func TestInspectAcrossAChangeOfTheKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	k1, k2 := bytes.Repeat([]byte{1}, 32), bytes.Repeat([]byte{2}, 32)
+	eng := memory.New()
+	s := newSource(t, nil)
+	under := func(keys aesgcm.Keys) {
+		ring, err := aesgcm.NewKeyring(keys)
+		require.NoError(t, err)
+		s.meta, s.keys = store.New(eng, store.WithEncryptor([]v1.Kind{v1.KindSecret}, ring)), envelope.SecretsKeys(keys)
+	}
+	under(aesgcm.Keys{Current: k1})
+	s.put(t, secret("old", "one"))
+	first := s.cut(t)
+	under(aesgcm.Keys{Current: k2, Previous: k1})
+	s.put(t, secret("new", "one"))
+	second := s.cut(t)
+
+	gens, err := restore.List(ctx, s.src)
+	require.NoError(t, err)
+	inspect := func(m backup.Manifest, files ...[]byte) (*restore.View, error) {
+		g, err := restore.Resolve(gens, restore.Point{Gen: &backup.GenRef{Timeline: m.Timeline, Generation: m.Generation}})
+		require.NoError(t, err)
+		v, err := restore.Inspect(ctx, g, restore.Options{Source: s.src, SecretsKeys: files})
+		if err == nil {
+			t.Cleanup(func() { _ = v.Close() })
+		}
+		return v, err
+	}
+	for missing, file := range map[string][]byte{envelope.Fingerprint(k1): k2, envelope.Fingerprint(k2): k1} {
+		_, err := inspect(second, file)
+		require.Equal(t, fault.Invalid, fault.KindOf(err), "%v", err)
+		require.ErrorContains(t, err, missing)
+	}
+	from, err := inspect(first, k1, k2)
+	require.NoError(t, err, "a file for a key that the generation does not name is left out")
+	to, err := inspect(second, k1, k2)
+	require.NoError(t, err)
+	added, removed, changed, err := restore.Diff(from, to)
+	require.NoError(t, err)
+	require.Equal(t, refs("Secret/new"), added[v1.KindSecret])
+	require.Empty(t, removed[v1.KindSecret])
+	require.Empty(t, changed[v1.KindSecret])
+	l, err := to.Meta.List(ctx, v1.KindSecret.GVK(), store.ListOptions{})
+	require.NoError(t, err)
+	require.Len(t, l.Items, 2)
 }

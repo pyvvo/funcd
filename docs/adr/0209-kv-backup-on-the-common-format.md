@@ -5,6 +5,8 @@
 - **Superseded in part by**: [ADR-0379](0379-a-secret-of-type-store-holds-what-workloads-write.md) (2026-12-27) —
   Decision 1's last sentence (the KV holds Secret values now, so an unsealed KV backup is refused while one may be
   plain)
+- **Superseded in part by**: [ADR-0380](0380-the-operator-replaces-the-secrets-key-while-funcd-serves.md) (2026-12-27) —
+  Decision 4 (the KV manifest names the Secrets keys)
 - **Date**: 2026-10-08
 - **Deciders**: green-0-rabbit
 - **Tags**: kvstore, backup, disaster-recovery, badger, encryption, retention

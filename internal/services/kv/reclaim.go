@@ -21,6 +21,10 @@ type Space struct {
 	// Holds reports whether obj, the object of Kind and of a store's name, is such a store; nil is always. A Secret
 	// is one only with type Store (ADR-0379 Decision 9).
 	Holds func(obj v1.Object) bool
+	// Copy is stored, the value of a store's record, as the quarantine keeps or returns it; nil is as it is stored. A copy
+	// it makes replaces every earlier version of its key, which another key may have sealed: a move that a stop cut left
+	// one there (ADR-0380 Decision 5).
+	Copy func(record string, stored []byte) ([]byte, error)
 }
 
 // KVStores is the KVStores' space (ADR-0072, ADR-0288 Decision 2).
@@ -31,6 +35,20 @@ var KVStores = Space{Kind: v1.KindKVStore, Quarantine: ".quarantine/"}
 // Prefix is the prefix of store name's keys.
 func (s Space) Prefix(ns v1.NamespaceName, name v1.ObjectName) string {
 	return s.Root + string(ns) + "/" + string(name) + "/"
+}
+
+// Record is the record of a store that key holds: key itself in the store, and the one that it was copied from in the
+// quarantine; false for the state of a quarantined store, and for a key of another space.
+func (s Space) Record(key string) (string, bool) {
+	rest, quarantined := strings.CutPrefix(key, s.Quarantine)
+	if !quarantined {
+		return key, strings.HasPrefix(key, s.Root)
+	}
+	parts := strings.SplitN(rest, "/", 5) // <ns>/<name>/<since>/data/<key>
+	if len(parts) < 5 || parts[3] != "data" {
+		return "", false
+	}
+	return s.Root + parts[0] + "/" + parts[1] + "/" + parts[4], true
 }
 
 // Reclaimer reclaims the data of the stores of one Space whose object is gone.

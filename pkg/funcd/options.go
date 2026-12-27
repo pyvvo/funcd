@@ -38,6 +38,7 @@ import (
 	"github.com/pyvvo/funcd/internal/provider"
 	"github.com/pyvvo/funcd/internal/quota"
 	"github.com/pyvvo/funcd/internal/runtime"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	addonsvc "github.com/pyvvo/funcd/internal/services/addon"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
@@ -60,17 +61,23 @@ func WithKVStore(kv kvstore.KV) Option {
 	return func(c *config) error { c.kvStore = kv; return nil }
 }
 
-// WithSecretStores sets how Secrets of type Store keep their values (ADR-0379 Decision 5); key, the 32-byte Secrets key,
-// goes with ModeSealed only. Absent ⇒ a Store takes no value, EncryptionKeyMissing, but under InMemory.
-func WithSecretStores(mode secretsvc.Mode, key []byte) Option {
+// WithSecretStores sets how Secrets of type Store keep their values (ADR-0379 Decision 5); ModeSealed alone uses keys,
+// the server's Secrets keys. Absent ⇒ a Store takes no value, EncryptionKeyMissing, but under InMemory.
+func WithSecretStores(mode secretsvc.Mode, keys aesgcm.Keys) Option {
 	return func(c *config) error {
-		sealer, err := secretsvc.NewSealer(mode, key)
+		sealer, err := secretsvc.NewSealer(mode, keys)
 		if err != nil {
 			return fault.Wrapf(err, fault.KindOf(err), "funcd.WithSecretStores", "the Stores' values")
 		}
-		c.secretStores, c.secretStoreMode = sealer, mode
+		c.secretStores = sealer
 		return nil
 	}
+}
+
+// WithSecretsReplacement runs the change of the Secrets key that r describes once the platform serves (ADR-0380). The
+// caller builds r, which its backups ask for the keys they name; the store must be store.New's. Absent ⇒ no change.
+func WithSecretsReplacement(r *secretsvc.Replacement) Option {
+	return func(c *config) error { c.secretsReplacement = r; return nil }
 }
 
 // WithSQLDatabaseQuota sets the per-namespace SQLDatabase count cap enforced at admission (ADR-0232,

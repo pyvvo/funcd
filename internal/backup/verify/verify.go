@@ -82,8 +82,8 @@ func Verify(ctx context.Context, o Options) (Result, error) {
 		res.Records += n
 	}
 	if o.EscrowDir != "" {
-		for _, k := range []struct{ sub, fp string }{{escrow.SecretsDir, m.SecretsKey}, {escrow.MasterDir, m.MasterSecret}} {
-			if k.fp == "" {
+		for _, k := range []struct{ sub, fp string }{{escrow.SecretsDir, m.SecretsKey}, {escrow.SecretsDir, m.PreviousSecretsKey}, {escrow.MasterDir, m.MasterSecret}} {
+			if k.fp == "" || k.fp == backup.NoSecretsKey {
 				continue
 			}
 			if _, err := escrow.Find(o.EscrowDir, k.sub, k.fp); err != nil {

@@ -59,6 +59,9 @@ type Write struct {
 	TTL time.Duration
 	// ExpiresAt, when not 0, is the expiry itself, for a copy that keeps a key's own; never with TTL.
 	ExpiresAt uint64
+	// DropOlder keeps the key's earlier values out of every later export: a driver that keeps old versions exports them
+	// too, and the values of Secrets must not outlive their key there (ADR-0380 Decision 5).
+	DropOlder bool
 }
 
 // Result is a conditional write's outcome. Done reports that its condition held and the write was stored. Version is

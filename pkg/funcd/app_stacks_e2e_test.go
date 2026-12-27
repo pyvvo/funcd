@@ -21,6 +21,7 @@ import (
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
 	kvmemory "github.com/pyvvo/funcd/internal/kvstore/memory"
 	"github.com/pyvvo/funcd/internal/provider"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/store/memory"
@@ -98,7 +99,7 @@ func startStacks(t *testing.T, pacing funcd.Pacing) *stackEnv {
 	t.Helper()
 	st := store.New(memory.New())
 	engines, kv := newTunnelEngines(t), kvmemory.New()
-	sealer, err := secretsvc.NewSealer(secretsvc.ModeMemory, nil)
+	sealer, err := secretsvc.NewSealer(secretsvc.ModeMemory, aesgcm.Keys{})
 	require.NoError(t, err)
 	e := &stackEnv{gcEnv: startGC(t, funcd.WithStore(st), funcd.WithKVStore(kv), funcd.WithDevAdminToken(), funcd.WithPacing(pacing),
 		funcd.WithAddonRuntime(engines), funcd.WithAddonRegistries("docker.io")), st: st, entries: secretsvc.NewEntries(kv, sealer),

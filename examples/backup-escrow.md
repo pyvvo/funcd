@@ -29,8 +29,8 @@ backup:
 ```
 
 At start funcd refuses fewer than 2 distinct recipients across the files, and recipients that do not seal together.
-`encryption.none: true` stores the files unsealed; it needs no recipients and a set `secrets.encryptionKeyFile`, so
-Secret values never leave in plaintext. To open a generation by hand:
+`encryption.none: true` stores the files unsealed; it needs no recipients and a set `secrets.encryptionKeyFile`, and
+`secrets.previous.none` refuses it, so Secret values never leave in plaintext. To open a generation by hand:
 
 ```sh
 cat gen/<class>/<n>-<timeline>/metastore/part-* | age -d -i recovery.key > metastore
@@ -67,6 +67,6 @@ generation, or an ADR-0209 KV chain.
 | Key | Procedure | Generations |
 |---|---|---|
 | recipients | add the new identity, edit the files, restart | the next run uses the new set; older ones keep theirs, since the box cannot read to re-seal; a removed identity stays while a generation lists it |
-| secrets key | no live rotation exists; any future one puts the new key in escrow before first use | each manifest names its key |
+| secrets key | copy the new key into the escrow set, name it in `secrets.encryptionKeyFile` and the old one in `secrets.previous.encryptionKeyFile` (`secrets.previous.none: true` for a first key), restart; once funcd logs `nothing needs the previous key`, remove `secrets.previous` (ADR-0380) | each manifest names its key, and both while the change lasts; the old key stays in the escrow set while `funcd restore list` shows its fingerprint under `SECRETS KEY` |
 | master secret | none; a change is the `--new-master-secret` path | each manifest names it |
 | TLS, config | refresh the escrow copy after a change | not in generations |

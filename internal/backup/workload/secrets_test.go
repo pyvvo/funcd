@@ -16,6 +16,7 @@ import (
 	"github.com/pyvvo/funcd/internal/kvstore"
 	"github.com/pyvvo/funcd/internal/kvstore/badger"
 	"github.com/pyvvo/funcd/internal/kvstore/memory"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/snapshot"
 	"github.com/pyvvo/funcd/internal/store"
@@ -35,13 +36,9 @@ type secretServer struct {
 // with key, or in mode without one.
 func newSecretServer(t *testing.T, mode secretsvc.Mode, key byte) secretServer {
 	t.Helper()
-	var k []byte
-	if mode == secretsvc.ModeSealed {
-		k = bytes.Repeat([]byte{key}, 32)
-	}
 	s := secretServer{st: store.New(storemem.New()), kv: memory.New()}
 	var err error
-	s.sealer, err = secretsvc.NewSealer(mode, k)
+	s.sealer, err = secretsvc.NewSealer(mode, aesgcm.Keys{Current: bytes.Repeat([]byte{key}, 32)})
 	require.NoError(t, err)
 	s.entries = secretsvc.NewEntries(s.kv, s.sealer)
 	for name, spec := range map[string]v1.SecretSpec{"connections": {Type: v1.SecretTypeStore}, "copy": {Type: v1.SecretTypeStore},

@@ -255,9 +255,14 @@ type Config struct {
 		Credentials CredentialList `json:"credentials,omitempty" env:"-" validate:"dive"`
 	} `json:"auth,omitempty"`
 	Secrets struct {
-		EncryptionKeyFile string `json:"encryptionKeyFile,omitempty" env:"FUNCD_SECRETS_ENCRYPTION_KEY_FILE" doc:"The file of the key that encrypts Secret values at rest: exactly 32 raw bytes, an AES-256 key. Empty, the metastore holds Secret values unencrypted, and with storage.mode file funcd warns at start. funcd refuses to start when the key does not match how the stored Secrets were written. Keep the file at mode 0600 or 0400, owned by funcd's user or root: funcd warns at start when group or others can open it, or when another user owns it."`
+		EncryptionKeyFile string `json:"encryptionKeyFile,omitempty" env:"FUNCD_SECRETS_ENCRYPTION_KEY_FILE" doc:"The file of the key that encrypts Secret values at rest: exactly 32 raw bytes, an AES-256 key. Empty, the metastore holds Secret values unencrypted, and with storage.mode file funcd warns at start. funcd refuses to start when a stored Secret value was written with another key, or with none, that secrets.previous does not name. Keep the file at mode 0600 or 0400, owned by funcd's user or root: funcd warns at start when group or others can open it, or when another user owns it."`
 		// AllowUnencryptedStores is ADR-0379 Decision 5's opt-in.
 		AllowUnencryptedStores bool `json:"allowUnencryptedStores,omitempty" env:"FUNCD_SECRETS_ALLOW_UNENCRYPTED_STORES" doc:"When true and secrets.encryptionKeyFile is empty, the Secrets of type Store keep their values in plaintext in the KV data: funcd warns at start, and each of them shows the condition Encrypted as False. When false, a Store takes no value on such a server and stays Pending with reason EncryptionKeyMissing. With a key it changes nothing: every value is encrypted. While values may be in plaintext, funcd refuses to start with an unencrypted KV backup."`
+		// Previous is what EncryptionKeyFile replaces (ADR-0380 Decision 1).
+		Previous struct {
+			EncryptionKeyFile string `json:"encryptionKeyFile,omitempty" env:"FUNCD_SECRETS_PREVIOUS_ENCRYPTION_KEY_FILE" doc:"The file of the key that secrets.encryptionKeyFile replaces, exactly 32 raw bytes. While it is set, funcd reads Secret values with both keys, encrypts each one again with secrets.encryptionKeyFile while it serves, and logs when nothing needs this key any more: remove it then. It needs secrets.encryptionKeyFile, with another key, and does not go with secrets.previous.none. Protect the file as secrets.encryptionKeyFile."`
+			None              bool   `json:"none,omitempty" env:"FUNCD_SECRETS_PREVIOUS_NONE" doc:"Set it to true when secrets.encryptionKeyFile gives the server its first key, so the Secret values that it stored before are in plaintext. While it is true, funcd reads them as they are, encrypts each one while it serves, and logs when no plaintext is left: remove it then. It needs secrets.encryptionKeyFile, and funcd refuses to start with an unencrypted backup, backup.encryption.none or kvstore.backup.encryption.none, which would carry the values."`
+		} `json:"previous,omitempty"`
 	} `json:"secrets,omitempty"`
 	Runtime struct {
 		Mode string `json:"mode,omitempty" env:"FUNCD_RUNTIME" validate:"oneof=process containerd" doc:"Where workers run: process, as child processes of funcd under its own OS user with no isolation, for development and tests; or containerd, in containers, on Linux only. Function volumes need containerd. The systemd unit that funcd install writes sets containerd through the variable, which wins over the file."`
@@ -767,7 +772,7 @@ func (c Config) Validate() error {
 		if err := c.validateTrustedProxies(op); err != nil {
 			return err
 		}
-		for _, fs := range [][]Finding{c.CheckBackup(), c.CheckBlob(), c.CheckBridge(), c.CheckLake(), c.CheckQuarantine(), c.CheckJob(), c.CheckKVSweep(), c.CheckFunctions(), c.CheckStorage(), c.CheckWorkloadBackup()} {
+		for _, fs := range [][]Finding{c.CheckBackup(), c.CheckBlob(), c.CheckBridge(), c.CheckLake(), c.CheckQuarantine(), c.CheckJob(), c.CheckKVSweep(), c.CheckFunctions(), c.CheckStorage(), c.CheckWorkloadBackup(), c.CheckSecrets()} {
 			if len(fs) > 0 && fs[0].Error {
 				return fault.Invalidf(op, "%s", fs[0].Message)
 			}

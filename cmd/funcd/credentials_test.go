@@ -811,6 +811,7 @@ func TestScenarioExposedSecretFileWarns(t *testing.T) {
 		set  func(cfg *config.Config, path string)
 	}{
 		{"secrets.encryptionKeyFile", 0o644, func(cfg *config.Config, p string) { cfg.Secrets.EncryptionKeyFile = p }},
+		{"secrets.previous.encryptionKeyFile", 0o604, func(cfg *config.Config, p string) { cfg.Secrets.Previous.EncryptionKeyFile = p }},
 		{"backup.credentialsFile", 0o640, func(cfg *config.Config, p string) { cfg.Backup.CredentialsFile = p }},
 		{"blob.credentialsFile", 0o604, func(cfg *config.Config, p string) { cfg.Blob.CredentialsFile = p }},
 		{"kvstore.backup.credentialsFile", 0o660, func(cfg *config.Config, p string) { cfg.Kvstore.Backup.CredentialsFile = p }},

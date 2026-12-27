@@ -29,12 +29,17 @@ type Manifest struct {
 }
 
 // Keys are the envelope's key records, whose values ADR-0204 defines; absent ⇒ none recorded, and no Recipients ⇒
-// the stores are unsealed.
+// the stores are unsealed. PreviousSecretsKey is what SecretsKey was replacing when the backup began, a fingerprint or
+// NoSecretsKey: some Secret values may still need it (ADR-0380 Decision 6).
 type Keys struct {
-	SecretsKey   string   `json:"secretsKey,omitempty"`
-	MasterSecret string   `json:"masterSecret,omitempty"`
-	Recipients   []string `json:"recipients,omitempty"`
+	SecretsKey         string   `json:"secretsKey,omitempty"`
+	PreviousSecretsKey string   `json:"previousSecretsKey,omitempty"`
+	MasterSecret       string   `json:"masterSecret,omitempty"`
+	Recipients         []string `json:"recipients,omitempty"`
 }
+
+// NoSecretsKey is the PreviousSecretsKey of a server that stored its Secret values in plaintext.
+const NoSecretsKey = "none"
 
 // GenRef names a generation: expiry can return a number, so n alone does not.
 type GenRef struct {

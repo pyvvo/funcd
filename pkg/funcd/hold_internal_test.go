@@ -1,6 +1,7 @@
 package funcd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -35,6 +36,8 @@ import (
 	funcdconfig "github.com/pyvvo/funcd/internal/platform/config"
 	"github.com/pyvvo/funcd/internal/platform/hold"
 	"github.com/pyvvo/funcd/internal/provider"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
+	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/testkit/fakeaddon"
 	"github.com/pyvvo/funcd/internal/workflow/runstate"
@@ -76,7 +79,8 @@ type runnerCase struct {
 
 // scenario: a-held-boot-reclaims-nothing
 // TestEveryRunnerConsultsHold: on a held platform every Decision 6 runner built so far, the App's and the platform
-// backup's included, stays still; it fails when one acts. ADR-0208 and ADR-0209 add their backup loops' cases.
+// backup's included, stays still; it fails when one acts. ADR-0208 and ADR-0209 add their backup loops' cases. The
+// change of the Secrets key waits like them (ADR-0380 Decision 4).
 func TestEveryRunnerConsultsHold(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -94,7 +98,8 @@ func TestEveryRunnerConsultsHold(t *testing.T) {
 	backups, err := runner.New(runner.Config{Target: tg, Sealer: sealer, Hold: h, Logger: quiet,
 		Times: funcdconfig.BackupTimes{Interval: 50 * time.Millisecond, RPO: 100 * time.Millisecond, RetryInterval: 50 * time.Millisecond}})
 	require.NoError(t, err)
-	p, err := New(InMemory(), WithLogger(quiet), WithHold(h),
+	change := secretsvc.NewReplacement(aesgcm.Keys{Current: bytes.Repeat([]byte{2}, 32), Previous: bytes.Repeat([]byte{1}, 32)})
+	p, err := New(InMemory(), WithLogger(quiet), WithHold(h), WithSecretsReplacement(change),
 		WithWorkflow("", defaultWorkflowStepTimeout, 50*time.Millisecond, defaultWorkflowRetry, defaultWorkflowPayloadLimit),
 		WithDeadLetterQueue("", 2, 50*time.Millisecond, 0), WithBlobPollInterval(50*time.Millisecond),
 		WithPacing(Pacing{ReferentPollInterval: 50 * time.Millisecond}), WithPlatformBackup(backups), WithJobs(4, 1<<10, 50*time.Millisecond))
@@ -226,6 +231,9 @@ func TestEveryRunnerConsultsHold(t *testing.T) {
 			st, err := backups.Status(ctx)
 			require.NoError(t, err)
 			require.True(t, st.Held)
+		}},
+		{name: "the change of the Secrets key", seed: func(*testing.T, *Platform) {}, still: func(t *testing.T, _ *Platform) {
+			require.True(t, change.Pending(), "a held platform changed its Secrets key")
 		}},
 		{name: "Bucket reclaim", seed: func(t *testing.T, p *Platform) {
 			require.NoError(t, p.cfg.blob.Put(ctx, bucketPrefix("team", "gone")+"x", []byte("x"), blob.PutOptions{}))

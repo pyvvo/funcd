@@ -72,6 +72,49 @@ over both:
 flag > FUNCD_* variable > funcdconfig.yaml > default
 ```
 
+## Replace the key that encrypts Secrets
+
+`secrets.encryptionKeyFile` names the key that encrypts Secret values on disk. The operator can replace it, or give a
+first key to a server that stores its Secrets unencrypted, with one restart. funcd serves while it encrypts the stored
+values again.
+
+1. Write a new key of 32 random bytes to a file that only funcd's user can read. Before using it, copy it to where the
+   server's other keys are kept, away from the server.
+
+   ```sh
+   sudo install -m 600 /dev/null /etc/funcd/secrets-2.key
+   head -c 32 /dev/urandom | sudo tee /etc/funcd/secrets-2.key > /dev/null
+   ```
+
+2. In `funcdconfig.yaml`, name the new key, and the key that it replaces as the previous one:
+
+   ```yaml
+   secrets:
+     encryptionKeyFile: /etc/funcd/secrets-2.key
+     previous:
+       encryptionKeyFile: /etc/funcd/secrets-1.key
+   ```
+
+   For a server that had no key, set `none: true` under `previous` instead. With it, funcd refuses to start when a backup
+   is unencrypted, since that backup would carry the values as they were.
+
+3. Restart funcd, then look for the line of its log that says that the previous key can go. It comes seconds after the
+   start, or later when there are many values:
+
+   ```sh
+   sudo systemctl restart funcd
+   sudo journalctl -u funcd --since "5 minutes ago" | grep "nothing needs the previous key"
+   ```
+
+4. Remove `previous` from the file. funcd reads the file at its next start, which does not have to be now.
+
+Keep a copy of the old key, away from the server, while `funcd restore list` shows its fingerprint under `SECRETS KEY`:
+those backups need it. [Secrets](../../platform/services/secrets.md#how-the-key-is-replaced) explains what a change protects, and what a
+leaked key asks for besides it.
+
+When funcd refuses to start because a stored Secret needs another key, its message says which setting to correct. Put the
+previous key back, and the change goes on.
+
 ## As a service
 
 On Linux, `sudo funcd install` installs funcd as a single systemd service, which manages containerd as its child, and

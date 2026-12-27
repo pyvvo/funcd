@@ -813,7 +813,7 @@ func TestScenarioFirstDrill(t *testing.T) {
 			require.NoError(t, os.WriteFile(identity, []byte(id.String()+"\n"), 0o600))
 		}
 	}
-	sealer, err := envelope.New(envelope.Config{Recipients: recipients, SecretsKey: key, Master: master,
+	sealer, err := envelope.New(envelope.Config{Recipients: recipients, SecretsKeys: aesgcm.Keys{Current: key}, Master: master,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil))})
 	require.NoError(t, err)
 	escrowDir := t.TempDir()

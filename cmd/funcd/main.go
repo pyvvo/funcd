@@ -333,7 +333,13 @@ func buildOptions(ctx context.Context, cfg config.Config, root *slog.Logger, hel
 		return nil, noopClose, nil, "", err
 	}
 	logBackupFindings(cfg, root)
-	sealer, err := envelope.FromConfig(cfg, master, root)
+	keys, err := envelope.ReadSecretsKeys(cfg)
+	if err != nil {
+		return nil, noopClose, nil, "", err
+	}
+	// The change of the Secrets key, if any: the platform makes it, and both backups ask whether it goes on (ADR-0380).
+	change := secretsvc.NewReplacement(keys)
+	sealer, err := envelope.FromConfig(cfg, master, change.Pending, root)
 	if err != nil {
 		return nil, noopClose, nil, "", err
 	}
@@ -390,11 +396,7 @@ func buildOptions(ctx context.Context, cfg config.Config, root *slog.Logger, hel
 		return nil, noopClose, nil, "", err
 	}
 	opened = append(opened, closerFunc(closeMirror))
-	secretsKey, err := envelope.ReadSecretsKey(cfg)
-	if err != nil {
-		return nil, noopClose, nil, "", err
-	}
-	kvDeps := kvBackupDeps{target: target, held: held, secretsKey: secretsKey}
+	kvDeps := kvBackupDeps{target: target, held: held, keys: keys, pending: change.Pending}
 	if backups != nil {
 		kvDeps.record = backups.Recorder("kv")
 	}
@@ -419,7 +421,8 @@ func buildOptions(ctx context.Context, cfg config.Config, root *slog.Logger, hel
 		funcd.WithStore(st),
 		funcd.WithKVStore(kvDriver),
 		funcd.WithKVStoreQuota(cfg.Kvstore.MaxStoresPerNamespace),
-		funcd.WithSecretStores(secretStoreMode(cfg, secretsKey, root)),
+		funcd.WithSecretStores(secretStoreMode(cfg, keys.Current != nil, root), keys),
+		funcd.WithSecretsReplacement(change),
 		funcd.WithSQLDatabaseQuota(cfg.SQL.MaxDatabasesPerNamespace),
 		funcd.WithAddonRegistries(cfg.Addons.Registries...),
 		funcd.WithImageOverrides(slices.Sorted(maps.Keys(cfg.Runtime.Containerd.ImageOverride))...),
@@ -730,27 +733,28 @@ func parseLevel(level string) slog.Level {
 // shares (ADR-0209 Decision 1; nil without backup.target), the hold (ADR-0206; nil ⇒ never held) and the runner's
 // Recorder("kv") (ADR-0205; nil ⇒ log only).
 type kvBackupDeps struct {
-	target     backup.Target
-	held       *hold.Hold
-	record     func(start time.Time, err error)
-	secretsKey []byte // secrets.encryptionKeyFile's, which seals the values of Secrets of type Store; nil without one
+	target  backup.Target
+	held    *hold.Hold
+	record  func(start time.Time, err error)
+	keys    aesgcm.Keys // the server's Secrets keys, which the values of Secrets of type Store need
+	pending func() bool // whether one of those values may still need the previous key (ADR-0380 Decision 6)
 }
 
-// secretStoreMode is how the server keeps the values of Secrets of type Store (ADR-0379 Decision 5), with key where it
-// seals them, and warns when they stay in plaintext on disk.
-func secretStoreMode(cfg config.Config, key []byte, log *slog.Logger) (secretsvc.Mode, []byte) {
+// secretStoreMode is how the server keeps the values of Secrets of type Store (ADR-0379 Decision 5), keyed when it has a
+// Secrets key; it warns when they stay in plaintext on disk.
+func secretStoreMode(cfg config.Config, keyed bool, log *slog.Logger) secretsvc.Mode {
 	switch {
 	case cfg.Storage.Mode == "memory":
-		return secretsvc.ModeMemory, nil
+		return secretsvc.ModeMemory
 	case cfg.Kvstore.Engine != "badger":
-		return secretsvc.ModeKVInMemory, nil
-	case key != nil:
-		return secretsvc.ModeSealed, key
+		return secretsvc.ModeKVInMemory
+	case keyed:
+		return secretsvc.ModeSealed
 	case cfg.Secrets.AllowUnencryptedStores:
 		log.Warn("funcd: secrets.allowUnencryptedStores with no secrets.encryptionKeyFile — the values of Secrets of type Store are NOT encrypted")
-		return secretsvc.ModePlain, nil
+		return secretsvc.ModePlain
 	}
-	return secretsvc.ModeNoKey, nil
+	return secretsvc.ModeNoKey
 }
 
 // refusePlainStores refuses an unsealed KV backup on a server with no Secrets key while the KV data holds the values of
@@ -778,6 +782,22 @@ func refusePlainStores(ctx context.Context, cfg config.Config, kv kvstore.KV) er
 	return nil
 }
 
+// checkStores refuses the start, and closes kv, when the values of Secrets of type Store that it holds need a key that
+// the configuration does not name, or would leave in plaintext in its backup.
+func checkStores(ctx context.Context, cfg config.Config, kv kvstore.KV, keys aesgcm.Keys) error {
+	err := secretsvc.CheckKeys(ctx, kv, keys)
+	if err == nil {
+		err = refusePlainStores(ctx, cfg, kv)
+	}
+	if err == nil {
+		return nil
+	}
+	if c, ok := kv.(io.Closer); ok {
+		err = errors.Join(err, c.Close())
+	}
+	return err
+}
+
 // buildKVStore selects the function-facing KV driver (ADR-0066/0069): in-memory by default (ephemeral),
 // or durable pure-Go Badger at <kvstore.dataDir|<storage.dataDir>/kv> when kvstore.engine: badger and
 // storage.mode is file (storage.mode: memory keeps the KV in memory, ADR-0043). When
@@ -799,7 +819,13 @@ func buildKVStore(ctx context.Context, cfg config.Config, theBus bus.Bus, logger
 	dir := cfg.Kvstore.DataDir // its own dedicated instance; default <dataDir>/kv derived in config.Load
 	if !cfg.Kvstore.Backup.Enabled && !cfg.Kvstore.Cdc.Enabled {
 		kv, err := kvbadger.Open(dir)
-		return kv, noop, noopClose, err
+		if err != nil {
+			return nil, noop, noopClose, err
+		}
+		if err := checkStores(ctx, cfg, kv, deps.keys); err != nil {
+			return nil, noop, noopClose, err
+		}
+		return kv, noop, noopClose, nil
 	}
 	bucket, bcfg, closeBackup, err := kvBackup(ctx, cfg, logger, deps)
 	if err != nil {
@@ -814,10 +840,7 @@ func buildKVStore(ctx context.Context, cfg config.Config, theBus bus.Bus, logger
 	if err != nil {
 		return nil, noop, noopClose, errors.Join(err, closeBackup())
 	}
-	if err := refusePlainStores(ctx, cfg, kv); err != nil {
-		if c, ok := kv.(io.Closer); ok {
-			err = errors.Join(err, c.Close())
-		}
+	if err := checkStores(ctx, cfg, kv, deps.keys); err != nil {
 		return nil, noop, noopClose, errors.Join(err, closeBackup())
 	}
 	var started atomic.Bool
@@ -939,9 +962,9 @@ func kvBackup(ctx context.Context, cfg config.Config, logger *slog.Logger, deps 
 	}
 	closers = append(closers, b)
 	// the KV data holds Secret values once a Store may take them (ADR-0379 Decision 5)
-	noSecrets := deps.secretsKey == nil && !cfg.Secrets.AllowUnencryptedStores
+	noSecrets := deps.keys.Current == nil && !cfg.Secrets.AllowUnencryptedStores
 	sealer, err := envelope.New(envelope.Config{Recipients: resolved.Recipients, None: resolved.None, NoSecrets: noSecrets,
-		SecretsKey: deps.secretsKey, KeyPrefix: cfg.KVEncryptionKeyPrefix(), Logger: logger})
+		SecretsKeys: deps.keys, Pending: deps.pending, KeyPrefix: cfg.KVEncryptionKeyPrefix(), Logger: logger})
 	if err != nil {
 		return nil, kvbadger.BackupConfig{}, noopClose, err
 	}
@@ -956,6 +979,7 @@ func kvBackup(ctx context.Context, cfg config.Config, logger *slog.Logger, deps 
 		Ready:           targetReady(fence),
 		Seal:            sealer.Seal(),
 		Recipients:      sealer.Keys().Recipients,
+		SecretsKeys:     sealer.Keys,
 		Record:          deps.record,
 		Retention:       retention,
 	}
@@ -1233,7 +1257,7 @@ func checkSecretsDecode(st store.Store, keyed bool) error {
 	case err == nil:
 		return nil
 	case keyed:
-		return fmt.Errorf("stored Secrets do not decrypt with secrets.encryptionKeyFile: they were written with a different key or with none — restore the setting they were written with: %w", err)
+		return fmt.Errorf("a stored Secret opens with neither secrets.encryptionKeyFile nor secrets.previous: it was written with another key, or with none — set secrets.previous.encryptionKeyFile to that key, or secrets.previous.none: %w", err)
 	default:
 		return fmt.Errorf("stored Secrets are encrypted but secrets.encryptionKeyFile is not set — set it to the key they were written with: %w", err)
 	}
@@ -1443,18 +1467,14 @@ func backupMeter(t *observability.Telemetry) metric.Meter {
 }
 
 // secretEncryptor builds the at-rest Secret encryptor from secrets.encryptionKeyFile (ADR-0022): a
-// 32-byte key file → an AES-256-GCM encryptor; "" ⇒ nil (no encryption); a non-32-byte key ⇒ a
-// fault.Invalid (never silently weak crypto).
+// 32-byte key file → an AES-256-GCM encryptor, which also opens what secrets.previous names (ADR-0380);
+// "" ⇒ nil (no encryption); a non-32-byte key ⇒ a fault.Invalid (never silently weak crypto).
 func secretEncryptor(cfg config.Config) (store.Encryptor, error) {
-	key, err := envelope.ReadSecretsKey(cfg)
-	if err != nil || key == nil {
+	keys, err := envelope.ReadSecretsKeys(cfg)
+	if err != nil || keys.Current == nil {
 		return nil, err
 	}
-	enc, err := aesgcm.NewAESEncryptor(key) // validates exactly 32 bytes (AES-256)
-	if err != nil {
-		return nil, fmt.Errorf("secrets encryptor: %w", err)
-	}
-	return enc, nil
+	return aesgcm.NewKeyring(keys)
 }
 
 // configSource labels where the config came from, for the startup log.

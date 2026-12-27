@@ -9,7 +9,9 @@ operator reads the evidence and releases the hold.
 
 1. **Escrow keys.** Fetch the age identity that opens the generation, and the escrow set holding the secrets key
    and the master secret (`examples/backup-escrow.md`). Set `secrets.encryptionKeyFile` in `funcdconfig.yaml` to
-   the escrowed secrets key.
+   the secrets key that the generation names, which step 2 lists under `SECRETS KEY`. To move to a newer key at once,
+   name the newer one there and the generation's in `secrets.previous.encryptionKeyFile` (ADR-0380). A generation that
+   names two keys was written while one replaced the other: name both, the first as the current key.
 2. **Pick a point.** `funcd restore list --from <target> --credentials-file <restore credential>` prints the
    generations as a tree: each timeline under the generation its restore loaded, `abandoned` on a dead branch.
    `funcd restore inspect <point>` shows the manifest, the keys it needs, the version verdict, the counts per kind
@@ -76,8 +78,8 @@ operator reads the evidence and releases the hold.
    its `TargetSynced` condition to read `True` before choosing the Backup to restore.
 
 To bring back one object, `funcd restore inspect <point> --object Secret/<ns>/<name> --secrets-key <key>
---reveal-secrets > s.yaml`, then `funcdctl apply -f s.yaml`. Without `--reveal-secrets` Secret values print as
-`REDACTED`.
+--reveal-secrets > s.yaml`, then `funcdctl apply -f s.yaml`. Give `--secrets-key` once per key that the generation
+names. Without `--reveal-secrets` Secret values print as `REDACTED`.
 
 ## Roll back an upgrade
 

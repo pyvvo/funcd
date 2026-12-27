@@ -220,7 +220,8 @@ netns lateral default-deny, and with egress on no IPv6 on a worker's `eth0` (ADR
 store `Encryptor` seam; ADR-0022) and delivered to the worker via a **PDP-authorized resolver** (env
 var / tmpfs). The **inject-into-the-running-worker last mile** is the remaining V1 item (**P-W**).
 OpenBAO is an *optional external* driver, deferred. What workloads write goes into a Secret of type `Store`: each
-value is sealed with the same key in the KV engine, and no API, status, event or log shows one (ADR-0379).
+value is sealed with the same key in the KV engine, and no API, status, event or log shows one (ADR-0379). The operator
+replaces that key, or gives a server its first one, while funcd serves, and each backup names the keys it needs (ADR-0380).
 
 **Egress control** — *suspicion confirmed*: V1 ships **only L3/L4 default-deny lateral** at the netns
 boundary. **North-south outbound egress** (transparent egress gateway, nftables L7 redirect/TPROXY,
@@ -393,8 +394,8 @@ sequenceDiagram
 
 ## Build status (V1)
 
-The V1 build slate is complete and past it: **ADR-0001…0379** decided, **354 Implemented** (34 accepted as the
-roadmap's tier-0 build items; the rest — incl. ADR-0034…0379 — are follow-ons refining or extending
+The V1 build slate is complete and past it: **ADR-0001…0380** decided, **355 Implemented** (34 accepted as the
+roadmap's tier-0 build items; the rest — incl. ADR-0034…0380 — are follow-ons refining or extending
 existing feature rows), **0 roadmap items remaining**. Not Implemented: ADR-0000 (the process ADR), ADR-0216
 (App tests, Accepted, F119 deferred), the two DR addenda ADR-0227/0228 (Accepted; they record code already
 on main) the AI gateway epoch's ADR-0280…0285 (FEAT-0015, Accepted) and the artifact supply chain's ADR-0298/0299 (FEAT-0017, Accepted). The exit-criterion path is proven end-to-end — a
@@ -872,3 +873,4 @@ All are **Implemented** unless the recap says *superseded*.
 | [ADR-0377 — The edge ends a session that the provider signs out (Back-Channel Logout)](adr/0377-the-edge-ends-a-session-the-provider-signs-out.md) | **Implemented.** A sign-out at the provider ends the edge's sessions. Amends ADR-0335, ADR-0336, ADR-0353. Realizes F282. | <ol><li>The endpoint</li><li>The token</li><li>Who may deliver</li><li>The index</li><li>The registration</li><li>The revocations Function</li><li>The read-back</li><li>One process</li></ol> |
 | [ADR-0378 — An App asks the edge for a fresh sign-in at the provider](adr/0378-an-app-asks-the-edge-for-a-fresh-sign-in.md) | **Implemented.** An App asks for a sign-in that is recent enough. Amends ADR-0335. Realizes F283. | <ol><li>The path</li><li>The redirect</li><li>The callback</li></ol> |
 | [ADR-0379 — A Secret of type Store holds what workloads write](adr/0379-a-secret-of-type-store-holds-what-workloads-write.md) | **Implemented.** A place for the secrets that workloads create. Amends ADR-0209, ADR-0213, ADR-0222, ADR-0248, ADR-0249, ADR-0321, ADR-0327, ADR-0356, ADR-0357. Realizes F284. | <ol><li>Two types</li><li>Who writes</li><li>Entries live in the KV engine</li><li>Sealing</li><li>When a Store takes values</li><li>Reads name the Store</li><li>Keys, values, limits</li><li>At a root</li><li>Protected as a KVStore</li><li>Backed up as a KVStore</li><li>Other readers</li><li>Today's writers move</li><li>Dev</li></ol> |
+| [ADR-0380 — The operator replaces the Secrets key while funcd serves](adr/0380-the-operator-replaces-the-secrets-key-while-funcd-serves.md) | **Implemented.** Another key for a server, or its first one, with no downtime. Amends ADR-0204, ADR-0209, ADR-0379. Realizes F285. | <ol><li>The configuration names both keys</li><li>Both open, one seals</li><li>The start check covers both engines</li><li>A pass seals the rest again</li><li>Nothing old is written again</li><li>A backup names the keys it needs</li><li>A restore needs each named key</li><li>When the old key may go</li></ol> |

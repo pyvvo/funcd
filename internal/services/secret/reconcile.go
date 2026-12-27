@@ -26,9 +26,9 @@ const (
 
 // ReconcilerDeps configures the Stores' reconciler.
 type ReconcilerDeps struct {
-	Store store.Store
-	KV    kvsvc.PrefixManager // nil reclaims nothing
-	Mode  Mode
+	Store  store.Store
+	KV     kvsvc.PrefixManager // nil reclaims nothing
+	Sealer Sealer
 	// Health is the storage prober whose KV result sets Ready, as a KVStore's (ADR-0215); nil is always healthy.
 	Health *health.Prober
 	Hold   hold.Gate // nil is never held
@@ -57,7 +57,9 @@ func NewReconciler(d ReconcilerDeps) (*Reconciler, error) {
 		d.Logger = slog.Default()
 	}
 	d.Logger = d.Logger.With("component", "services.secret.reconciler")
-	return &Reconciler{d: d, Reclaimer: kvsvc.NewReclaimer(Stores, d.Store, d.KV, d.QuarantinePeriod, d.Logger)}, nil
+	space := Stores
+	space.Copy = d.Sealer.Copy
+	return &Reconciler{d: d, Reclaimer: kvsvc.NewReclaimer(space, d.Store, d.KV, d.QuarantinePeriod, d.Logger)}, nil
 }
 
 // Reconcile drops the entries of a Store that is gone, moves aside those of one whose name a config Secret took, and
@@ -119,14 +121,14 @@ func (r *Reconciler) reclaim(ctx context.Context, ns v1.NamespaceName, name v1.O
 // Encrypted False where the server keeps plaintext.
 func (r *Reconciler) status(sec *v1.Secret) v1.Status {
 	cur := sec.Status.Status
-	if reason, message := r.d.Mode.blocked(); reason != "" {
+	if reason, message := r.d.Sealer.mode.blocked(); reason != "" {
 		cur.Conditions = slices.Clone(cur.Conditions)
 		cur.Phase, cur.ObservedGeneration = v1.PhasePending, sec.Generation
 		cur.Conditions.Set(v1.Condition{Type: condReady, Status: v1.ConditionFalse, Reason: reason, Message: message, ObservedGeneration: sec.Generation})
 	} else {
 		cur = health.StoreStatus(cur, r.d.Health.Result(health.TargetKV), sec.Generation)
 	}
-	if r.d.Mode == ModePlain {
+	if r.d.Sealer.mode == ModePlain {
 		cur.Conditions.Set(v1.Condition{Type: condEncrypted, Status: v1.ConditionFalse, Reason: reasonUnencryptedAllowed,
 			Message:            "secrets.allowUnencryptedStores is true and secrets.encryptionKeyFile is not set: the server keeps this Store's values in plaintext",
 			ObservedGeneration: sec.Generation})

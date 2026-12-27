@@ -7,8 +7,8 @@ import (
 
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	"github.com/pyvvo/funcd/internal/backup"
 	"github.com/pyvvo/funcd/internal/backup/envelope"
-	"github.com/pyvvo/funcd/internal/backup/escrow"
 	"github.com/pyvvo/funcd/internal/eventing/eventstore"
 	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	"github.com/pyvvo/funcd/internal/snapshot"
@@ -39,8 +39,9 @@ func (v *View) Close() error {
 	return errors.Join(append(errs, v.Runs.Close(), v.Events.Close())...)
 }
 
-// Inspect reads g into memory engines and writes nothing (Decision 5). With o.SecretsKey (the escrowed key file,
-// matched against the manifest's fingerprint) Meta decodes Secrets; without, View.Secrets lists them by key only.
+// Inspect reads g into memory engines and writes nothing (Decision 5). With o.SecretsKeys (the escrowed key files, one
+// per fingerprint that the manifest names, ADR-0380 Decision 7) Meta decodes Secrets; without, View.Secrets lists them by
+// key only.
 func Inspect(ctx context.Context, g Generation, o Options) (*View, error) {
 	const op = "restore.Inspect"
 	if err := readable(op, g); err != nil {
@@ -52,15 +53,16 @@ func Inspect(ctx context.Context, g Generation, o Options) (*View, error) {
 		return nil, err
 	}
 	var opts []store.Option
-	if o.SecretsKey != nil {
-		if err := escrow.CheckSecretsKey(m, o.SecretsKey, o.EscrowDir); err != nil {
-			return nil, err
+	if len(o.SecretsKeys) > 0 && m.SecretsKey != "" {
+		keys, err := namedKeys(m.Keys, o.SecretsKeys)
+		if err != nil {
+			return nil, fault.Wrapf(err, fault.KindOf(err), op, "generation %d", m.Generation)
 		}
-		enc, err := aesgcm.NewAESEncryptor(o.SecretsKey)
+		ring, err := aesgcm.NewKeyring(keys)
 		if err != nil {
 			return nil, fault.Wrapf(err, fault.Invalid, op, "--secrets-key")
 		}
-		opts = append(opts, store.WithEncryptor([]v1.Kind{v1.KindSecret}, enc))
+		opts = append(opts, store.WithEncryptor([]v1.Kind{v1.KindSecret}, ring))
 	}
 	runs, err := runbadger.New(runbadger.Config{InMemory: true})
 	if err != nil {
@@ -80,6 +82,31 @@ func Inspect(ctx context.Context, g Generation, o Options) (*View, error) {
 		return nil, errors.Join(err, v.Close())
 	}
 	return v, nil
+}
+
+// namedKeys are the keys that a manifest names among the --secrets-key files; one that no file has is fault.Invalid naming
+// its fingerprint. A file that the manifest does not name is left out: --diff reads two generations with one set of files.
+func namedKeys(named backup.Keys, files [][]byte) (aesgcm.Keys, error) {
+	keys := aesgcm.Keys{PreviousNone: named.PreviousSecretsKey == backup.NoSecretsKey}
+	for _, key := range files {
+		switch envelope.Fingerprint(key) {
+		case named.SecretsKey:
+			keys.Current = key
+		case named.PreviousSecretsKey:
+			keys.Previous = key
+		}
+	}
+	missing := ""
+	switch {
+	case keys.Current == nil:
+		missing = named.SecretsKey
+	case keys.Previous == nil && !keys.PreviousNone:
+		missing = named.PreviousSecretsKey
+	}
+	if missing != "" {
+		return aesgcm.Keys{}, fault.Invalidf("restore.Inspect", "its Secret values need the secrets key %s: give the escrowed file with --secrets-key", missing)
+	}
+	return keys, nil
 }
 
 // Export is obj as `funcdctl apply -f` recreates it (Q14): no uid, resourceVersion, creation time or status. A

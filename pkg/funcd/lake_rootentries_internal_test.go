@@ -18,6 +18,7 @@ import (
 	"github.com/pyvvo/funcd/internal/ownedstore"
 	"github.com/pyvvo/funcd/internal/provider"
 	"github.com/pyvvo/funcd/internal/runtime"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/pkg/sdk"
 )
@@ -268,7 +269,7 @@ func TestLakeWaitsForItsStoreAfterARestart(t *testing.T) {
 	require.Equal(t, "t1", engine.lastEnv()["QUACK_TOKEN"])
 	r.stop()
 
-	r, engine = start(WithSecretStores(secretsvc.ModeNoKey, nil))
+	r, engine = start(WithSecretStores(secretsvc.ModeNoKey, aesgcm.Keys{}))
 	wait(r, v1.PhasePending, "BindingResolveFailed")
 	require.Empty(t, engine.lastEnv(), "no engine starts without the Store")
 	r.stop()

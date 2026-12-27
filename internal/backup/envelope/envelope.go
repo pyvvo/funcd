@@ -19,6 +19,7 @@ import (
 
 	"github.com/pyvvo/funcd/api/fault"
 	"github.com/pyvvo/funcd/internal/backup"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 )
 
 // fingerprintLabel keeps Fingerprint apart from SHA-256(master), the lake-token HMAC key (Decision 3).
@@ -27,22 +28,26 @@ const fingerprintLabel = "funcd-key-fingerprint-v1"
 // ageIntro opens every age file; Opener refuses a store file whose seal disagrees with its manifest.
 const ageIntro = "age-encryption.org/v1\n"
 
-// Config is backup.encryption (Decision 2). Recipients are the paths of age recipients files; SecretsKey is
-// secrets.encryptionKeyFile's bytes (nil ⇒ none); Master is the node master secret. NoSecrets (ADR-0209), for a store
-// holding no Secret, skips only the secrets-key rule and the secrets-key warning. KeyPrefix names the config keys in
-// errors ("" ⇒ "backup.", as backup.Config); Logger takes the warnings and the start line (nil ⇒ slog.Default()).
+// Config is backup.encryption (Decision 2). Recipients are the paths of age recipients files; SecretsKeys are
+// ReadSecretsKeys'; Pending reports whether a stored value may still need the previous one of them (ADR-0380 Decision
+// 6), nil for as long as one is configured; Master is the node master secret. NoSecrets (ADR-0209), for a store holding
+// no Secret, skips only the secrets-key rules and the secrets-key warning. KeyPrefix names the config keys in errors
+// ("" ⇒ "backup.", as backup.Config); Logger takes the warnings and the start line (nil ⇒ slog.Default()).
 type Config struct {
-	Recipients         []string
-	None, NoSecrets    bool
-	SecretsKey, Master []byte
-	KeyPrefix          string
-	Logger             *slog.Logger
+	Recipients      []string
+	None, NoSecrets bool
+	SecretsKeys     aesgcm.Keys
+	Pending         func() bool
+	Master          []byte
+	KeyPrefix       string
+	Logger          *slog.Logger
 }
 
 // Sealer seals the store files of a run to the configured recipients and carries the manifest's key records.
 type Sealer struct {
 	recipients []age.Recipient
 	keys       backup.Keys
+	pending    func() bool
 }
 
 // New checks cfg against Decision 2; a violation is fault.Invalid naming the key and file. It logs the keys'
@@ -58,10 +63,7 @@ func New(cfg Config) (*Sealer, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	s := &Sealer{}
-	if cfg.SecretsKey != nil {
-		s.keys.SecretsKey = Fingerprint(cfg.SecretsKey)
-	}
+	s := &Sealer{keys: SecretsKeys(cfg.SecretsKeys), pending: cfg.Pending}
 	if cfg.Master != nil {
 		s.keys.MasterSecret = Fingerprint(cfg.Master)
 	}
@@ -69,9 +71,12 @@ func New(cfg Config) (*Sealer, error) {
 		switch {
 		case len(cfg.Recipients) > 0:
 			return nil, fault.Invalidf(op, "%s is true: %s must be empty", noneKey, recipientsKey)
-		case cfg.SecretsKey == nil && !cfg.NoSecrets:
+		case cfg.SecretsKeys.Current == nil && !cfg.NoSecrets:
 			return nil, fault.Invalidf(op, "%s is true and secrets.encryptionKeyFile is not set: a backup would carry "+
 				"Secret values in plaintext; set secrets.encryptionKeyFile or %s", noneKey, recipientsKey)
+		case cfg.SecretsKeys.PreviousNone:
+			return nil, fault.Invalidf(op, "%s and secrets.previous.none are true: a backup would carry in plaintext each "+
+				"Secret value that secrets.encryptionKeyFile does not encrypt yet; set %s", noneKey, recipientsKey)
 		}
 		what := "every record but Secret values leaves in plaintext"
 		if cfg.NoSecrets {
@@ -90,7 +95,7 @@ func New(cfg Config) (*Sealer, error) {
 		s.keys.Recipients = append(s.keys.Recipients, Fingerprint([]byte(recipientString(r))))
 	}
 	slices.Sort(s.keys.Recipients)
-	if cfg.SecretsKey == nil && !cfg.NoSecrets {
+	if cfg.SecretsKeys.Current == nil && !cfg.NoSecrets {
 		log.Warn("no secrets.encryptionKeyFile: the backup envelope alone protects Secret values", "key", recipientsKey)
 	}
 	s.logKeys(log)
@@ -180,8 +185,8 @@ func recipientString(r age.Recipient) string {
 }
 
 func (s *Sealer) logKeys(log *slog.Logger) {
-	log.Info("backup keys", "secretsKey", s.keys.SecretsKey, "masterSecret", s.keys.MasterSecret,
-		"recipients", s.keys.Recipients)
+	log.Info("backup keys", "secretsKey", s.keys.SecretsKey, "previousSecretsKey", s.keys.PreviousSecretsKey,
+		"masterSecret", s.keys.MasterSecret, "recipients", s.keys.Recipients)
 }
 
 // Seal is one age stream per store file to every recipient; nil when none.
@@ -193,10 +198,31 @@ func (s *Sealer) Seal() backup.Seal {
 	return func(dst io.Writer) (io.WriteCloser, error) { return age.Encrypt(dst, rs...) }
 }
 
-// Keys are the manifest's key records (Decision 3): Recipients sorted and distinct, nil when none.
+// Keys are the manifest's key records (Decision 3): Recipients sorted and distinct, nil when none, and the previous
+// Secrets key while a stored value may need it. A backup asks before it reads: a value read later needs none that these
+// do not name (ADR-0380 Decision 6).
 func (s *Sealer) Keys() backup.Keys {
 	k := s.keys
 	k.Recipients = slices.Clone(k.Recipients)
+	if s.pending != nil && !s.pending() {
+		k.PreviousSecretsKey = ""
+	}
+	return k
+}
+
+// SecretsKeys names keys as a manifest does: each by its Fingerprint, and backup.NoSecretsKey as the previous one of a
+// server that had none.
+func SecretsKeys(keys aesgcm.Keys) backup.Keys {
+	var k backup.Keys
+	if keys.Current != nil {
+		k.SecretsKey = Fingerprint(keys.Current)
+	}
+	switch {
+	case keys.Previous != nil:
+		k.PreviousSecretsKey = Fingerprint(keys.Previous)
+	case keys.PreviousNone:
+		k.PreviousSecretsKey = backup.NoSecretsKey
+	}
 	return k
 }
 

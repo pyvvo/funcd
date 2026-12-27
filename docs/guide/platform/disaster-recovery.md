@@ -23,8 +23,9 @@ has its run record, and an event fired between the reads is delivered again rath
 files on the node, its mirror goes to the same target. With `kvstore.backup.enabled`, KV also exports its stores
 there, unless `kvstore.backup.target` names another target.
 
-Each copy is a generation under `gen/` on the target. A run that finds another funcd's copies on the same target
-writes nothing. funcd deletes nothing on the target: the target's own lifecycle rules expire the old generations.
+Each copy is a generation under `gen/` on the target. It holds the Secrets as the metastore keeps them, and it names the
+key that they need, or both keys when the operator was [replacing it](services/secrets.md#how-the-key-is-replaced). A run
+that finds another funcd's copies on the same target writes nothing. funcd deletes nothing on the target: the target's own lifecycle rules expire the old generations.
 `funcdctl backup status` reads the newest generation, and `funcdctl backup verify` checks one. When the newest
 verified generation is older than `backup.objectives.rpo`, 2 h, funcd logs `backup rpo at risk`. To clear it, verify
 the copies with `funcdctl backup verify` from another machine.
@@ -52,7 +53,9 @@ When a load fails, the hold stays until `funcdctl hold release --namespace`.
 ![After a host loss, the operator runs funcd restore run, then funcd restore kv and blob, and starts funcd, which is held. The operator runs funcdctl hold release. Each owner then restores its stores and runs funcdctl hold release --namespace](../assets/disaster-recovery-host-loss.drawio.svg)
 
 On a new host, `funcd restore run` loads a platform generation into the empty data directories. `funcd restore kv`
-and `funcd restore blob` bring back KV's stores and Blob's files, and `funcd restore list` shows the generations.
+and `funcd restore blob` bring back KV's stores and Blob's files, and `funcd restore list` shows the generations with the
+Secrets key that each one needs. The new host's configuration must name that key, as its current key or as its previous
+one, so a copy from before a change of the key still restores.
 funcd then starts held: its timers, blob sources, Sensors, runs, rollouts, backups and sweeps wait until the operator
 runs `funcdctl hold release`.
 

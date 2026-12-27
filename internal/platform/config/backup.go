@@ -165,6 +165,9 @@ func (c Config) checkBackupEncryption(f *findings) {
 	case e.None && keyless:
 		f.refuse("backup.encryption.none", "backup.encryption.none is true and secrets.encryptionKeyFile is not set: a "+
 			"backup would carry Secret values in plaintext; set secrets.encryptionKeyFile or backup.encryption.recipients")
+	case e.None && c.Secrets.Previous.None: // ADR-0380 Decision 1
+		f.refuse("backup.encryption.none", "backup.encryption.none and secrets.previous.none are true: a backup would carry in "+
+			"plaintext each Secret value that secrets.encryptionKeyFile does not encrypt yet; set backup.encryption.recipients")
 	case e.None:
 		f.warn("backup.encryption.none", "backup.encryption.none is true: every record but Secret values leaves in plaintext")
 	case len(e.Recipients) == 0:
