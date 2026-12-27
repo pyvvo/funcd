@@ -1,7 +1,9 @@
 # ADR-0379: A Secret of type Store holds what workloads write
 
-- **Status**: Reviewing (2026-12-27); Accepted (2026-12-27), by the decider's delegation ("you'll self accept then
-  ship"), after an independent judge passed it in its third round with no open finding; Proposed (2026-12-27)
+- **Status**: Implemented (2026-12-27), review passed in its second round
+  ([report](../reviews/adr-0379-implementation-claude-opus-5-6.md)); Reviewing (2026-12-27); Accepted (2026-12-27), by the
+  decider's delegation ("you'll self accept then ship"), after an independent judge passed it in its third
+  round with no open finding; Proposed (2026-12-27)
 - **Date**: 2026-12-27
 - **Deciders**: green-0-rabbit
 - **Tags**: secrets, kv, storage, encryption, backup, apps, shims
