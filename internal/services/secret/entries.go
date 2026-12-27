@@ -80,6 +80,10 @@ func (e entries) Put(ctx context.Context, ns v1.NamespaceName, store v1.ObjectNa
 	if err != nil {
 		return err
 	}
+	if c, ok := e.kv.(kvstore.Conditional); ok {
+		_, err = c.PutIf(ctx, record, stored, kvstore.Write{DropOlder: true})
+		return err
+	}
 	return e.kv.Put(ctx, record, stored)
 }
 

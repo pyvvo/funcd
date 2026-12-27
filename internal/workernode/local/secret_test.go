@@ -16,6 +16,7 @@ import (
 	"github.com/pyvvo/funcd/internal/auth"
 	kvmemory "github.com/pyvvo/funcd/internal/kvstore/memory"
 	"github.com/pyvvo/funcd/internal/secrets"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/store/memory"
@@ -63,7 +64,7 @@ func secretFacade(t *testing.T, st store.Store, allow bool) *secretsvc.Facade {
 	t.Helper()
 	res, err := secrets.NewResolver(secrets.Deps{Store: st, Authorizer: secretPDP(allow)})
 	require.NoError(t, err)
-	sealer, err := secretsvc.NewSealer(secretsvc.ModeMemory, nil)
+	sealer, err := secretsvc.NewSealer(secretsvc.ModeMemory, aesgcm.Keys{})
 	require.NoError(t, err)
 	kv := kvmemory.New()
 	f, err := secretsvc.NewFacade(secretsvc.Deps{Store: st, Resolver: res, Entries: secretsvc.NewEntries(kv, sealer), KV: kv})

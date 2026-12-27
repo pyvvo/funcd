@@ -14,6 +14,7 @@ import (
 	"github.com/pyvvo/funcd/internal/kvstore"
 	kvbadger "github.com/pyvvo/funcd/internal/kvstore/badger"
 	kvmemory "github.com/pyvvo/funcd/internal/kvstore/memory"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 )
 
@@ -22,11 +23,12 @@ func key(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 
 func sealer(t *testing.T, mode secretsvc.Mode) secretsvc.Sealer {
 	t.Helper()
-	var k []byte
-	if mode == secretsvc.ModeSealed {
-		k = key('k')
-	}
-	s, err := secretsvc.NewSealer(mode, k)
+	return sealerOf(t, mode, aesgcm.Keys{Current: key('k')})
+}
+
+func sealerOf(t *testing.T, mode secretsvc.Mode, keys aesgcm.Keys) secretsvc.Sealer {
+	t.Helper()
+	s, err := secretsvc.NewSealer(mode, keys)
 	require.NoError(t, err)
 	return s
 }
@@ -143,8 +145,7 @@ func TestSealerOpensOnlyItsOwn(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, value, string(got))
 
-	other, err := secretsvc.NewSealer(secretsvc.ModeSealed, key('x'))
-	require.NoError(t, err)
+	other := sealerOf(t, secretsvc.ModeSealed, aesgcm.Keys{Current: key('x')})
 	changed := bytes.Clone(stored)
 	changed[len(changed)-1] ^= 1
 	plain, err := sealer(t, secretsvc.ModePlain).Seal(record, []byte(value))
@@ -162,9 +163,9 @@ func TestSealerOpensOnlyItsOwn(t *testing.T) {
 		"a changed byte":         {sealed, record, changed, "changed or moved"},
 		"plain, with a key":      {sealed, record, plain, "in plaintext"},
 		"sealed, with no key":    {sealer(t, secretsvc.ModePlain), record, stored, "no Secrets key"},
-		"cut":                    {sealed, record, stored[:5], "another Secrets key"},
-		"empty":                  {sealed, record, nil, "no frame"},
-		"unknown frame":          {sealed, record, []byte{9, 9}, "unknown frame"},
+		"cut":                    {sealed, record, stored[:5], "names no key"},
+		"empty":                  {sealed, record, nil, "names no key"},
+		"unknown frame":          {sealed, record, []byte{9, 9}, "names no key"},
 	} {
 		_, err := tc.s.Open(tc.record, tc.stored)
 		require.Equal(t, fault.Internal, fault.KindOf(err), "%s: %v", name, err)
@@ -174,7 +175,7 @@ func TestSealerOpensOnlyItsOwn(t *testing.T) {
 }
 
 // Every mode but the two that take no value keeps one; those two refuse it with their reason, and still open what an
-// earlier opt-in left, for a Backup (ADR-0379 Decisions 5 and 10). A key goes with ModeSealed alone, and is 32 bytes.
+// earlier opt-in left, for a Backup (ADR-0379 Decisions 5 and 10). ModeSealed alone needs a key, of 32 bytes.
 func TestSealerModes(t *testing.T) {
 	t.Parallel()
 	for mode, reason := range map[secretsvc.Mode]string{secretsvc.ModeNoKey: "EncryptionKeyMissing", secretsvc.ModeKVInMemory: "KVInMemory",
@@ -192,11 +193,17 @@ func TestSealerModes(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "v", string(got))
 	}
-	for name, args := range map[string]struct {
-		mode secretsvc.Mode
-		key  []byte
-	}{"a sealed mode without a key": {secretsvc.ModeSealed, nil}, "a key without the mode": {secretsvc.ModePlain, key('k')}, "a short key": {secretsvc.ModeSealed, []byte("short")}} {
-		_, err := secretsvc.NewSealer(args.mode, args.key)
+	for name, keys := range map[string]aesgcm.Keys{
+		"no key":                   {},
+		"a short key":              {Current: []byte("short")},
+		"a short previous key":     {Current: key('k'), Previous: []byte("short")},
+		"the same key twice":       {Current: key('k'), Previous: key('k')},
+		"a previous key, and none": {Current: key('k'), Previous: key('x'), PreviousNone: true},
+	} {
+		_, err := secretsvc.NewSealer(secretsvc.ModeSealed, keys)
 		require.Equal(t, fault.Invalid, fault.KindOf(err), "%s: %v", name, err)
 	}
+	stored, err := sealer(t, secretsvc.ModePlain).Seal("r", []byte("v"))
+	require.NoError(t, err)
+	require.Equal(t, "\x00v", string(stored), "a key changes nothing outside ModeSealed")
 }

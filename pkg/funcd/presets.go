@@ -10,6 +10,7 @@ import (
 	"github.com/pyvvo/funcd/internal/bus/nats"
 	"github.com/pyvvo/funcd/internal/gateway/embedded"
 	"github.com/pyvvo/funcd/internal/platform/observability"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/store/memory"
@@ -60,7 +61,7 @@ func InMemory() Option {
 		c.dataPlaneAddr = "127.0.0.1:0" // ephemeral data plane (ADR-0033)
 		c.authorizer = rbac.New()
 		c.localNode = "local"
-		if err := WithSecretStores(secretsvc.ModeMemory, nil)(c); err != nil {
+		if err := WithSecretStores(secretsvc.ModeMemory, aesgcm.Keys{})(c); err != nil {
 			return err
 		}
 		return WithDevAuth(DevToken, "default")(c)

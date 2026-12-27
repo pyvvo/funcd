@@ -352,7 +352,7 @@ kv-claim:
   venom: e2e/kv-claim.venom.yml
 
 secret-writer:
-  description: In JS and in Python, a Store's owner writes and deletes a key through context.secret, and a function that binds the Store without owning it is refused with 403 until a Secret Data Writer grant (ADR-0327, ADR-0328). What they wrote outlasts an apply of the Store and a restart of funcd, sealed on disk (ADR-0379).
+  description: In JS and in Python, a Store's owner writes and deletes a key through context.secret, and a function that binds the Store without owning it is refused with 403 until a Secret Data Writer grant (ADR-0327, ADR-0328). What they wrote outlasts an apply of the Store and a restart of funcd, sealed on disk (ADR-0379), and a new Secrets key that the operator gives the server while it serves (ADR-0380).
   module: github.com/pyvvo/funcd-typescript
   dir: examples/secret-writer
   # Each language has its own Store, owner and user, so the Python side stages under py/ via {from, to}. Each

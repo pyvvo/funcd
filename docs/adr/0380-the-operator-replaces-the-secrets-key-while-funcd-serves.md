@@ -1,6 +1,6 @@
 # ADR-0380: The operator replaces the Secrets key while funcd serves
 
-- **Status**: Accepted (2026-12-27), by the decider's delegation ("self accept till release"), after an independent judge
+- **Status**: Reviewing (2026-12-27); Accepted (2026-12-27), by the decider's delegation ("self accept till release"), after an independent judge
   passed it in its second round with no Blocker or Major, its three Minors then folded; Proposed (2026-12-27)
 - **Date**: 2026-12-27
 - **Deciders**: green-0-rabbit

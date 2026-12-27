@@ -61,7 +61,7 @@ func startBackup(t *testing.T, path string) (*runner.Runner, string) {
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, nil))
 	logBackupFindings(cfg, log)
-	sealer, err := envelope.FromConfig(cfg, bytes.Repeat([]byte{7}, 32), log)
+	sealer, err := envelope.FromConfig(cfg, bytes.Repeat([]byte{7}, 32), nil, log)
 	require.NoError(t, err)
 	r, target, err := backupRunner(context.Background(), cfg, sealer, backupMeter(nil), log, nil)
 	require.NoError(t, err)

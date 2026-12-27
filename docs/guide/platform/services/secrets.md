@@ -54,6 +54,26 @@ moves the values of a Store with no object into the quarantine instead of deleti
 and copies it in the namespace's Backups. A copy holds the values encrypted for the schedule's recipients, and a Restore
 encrypts them again with the key file of the server that it runs on.
 
+## How the key is replaced
+
+The operator can give the server another key, or its first one, while workloads go on reading and writing. Until the
+change ends, funcd's configuration names two keys: the current one, which encrypts every write, and the previous one, or
+the fact that there was none. funcd opens a value that either of them wrote.
+
+After the start that loads this configuration, funcd encrypts each stored value again with the current key, while it
+serves: the config Secrets, the values of the Stores and those in the quarantine. No object changes, so no worker and no
+engine restarts for it. A workload's write in the meantime is already under the current key, and it stays. When nothing
+needs the previous key, funcd logs it, and the operator removes that key from the configuration. A stop in the middle
+loses nothing: the next start goes on.
+
+funcd refuses to start while a stored value needs a key that the configuration does not name. The message says which key
+is missing. A value that was damaged, so that no key opens it, keeps the change from ending until a workload writes or
+deletes it.
+
+A change protects what is written from then on. The database files and the backups from before can still hold a value
+under the previous key, or unencrypted, until the files are compacted and the backups expire. After a key has leaked,
+the operator therefore also replaces the values themselves, such as the API keys and the tokens.
+
 ## A Lake's Secrets
 
 ![The Lake reconciler asks Cedar, as the Lake, whether it may secret::read each Secret that the Lake binds. On allow, the Lake's engine starts with the values, and on deny the Lake is held](../../assets/secrets-lake.drawio.svg)

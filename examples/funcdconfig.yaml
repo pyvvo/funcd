@@ -222,6 +222,9 @@ runtime:
 #                                              #   with none, Secret values are NOT encrypted (a startup warning). Never inline the key.
 #   allowUnencryptedStores: false              # with no key, keep the values of Secrets of type Store in plaintext (ADR-0379). default: false
 #                                              #   With false and no key, such a Store takes no value: Pending, EncryptionKeyMissing.
+#   previous:                                  # what encryptionKeyFile replaces, until funcd logs that nothing needs it (ADR-0380)
+#     encryptionKeyFile: ""                    # path to the key it replaces. default: none
+#     none: false                              # it is the first key: the values stored so far are in plaintext. default: false
 
 # --- log: structured logging (ADR-0009) --------------------------------------------------------
 log:

@@ -349,7 +349,7 @@ func prepare(ctx context.Context, cfg config.Config, log *slog.Logger) (*snapsho
 	if err != nil {
 		return nil, err
 	}
-	sealer, err := envelope.FromConfig(cfg, master, log)
+	sealer, err := envelope.FromConfig(cfg, master, nil, log)
 	if err != nil {
 		return nil, fault.Wrapf(err, fault.KindOf(err), op, "backup.encryption, %s", noSnapshotHint)
 	}

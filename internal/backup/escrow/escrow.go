@@ -18,6 +18,7 @@ import (
 	"github.com/pyvvo/funcd/internal/backup"
 	"github.com/pyvvo/funcd/internal/backup/envelope"
 	"github.com/pyvvo/funcd/internal/blob/s3gateway"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	"github.com/pyvvo/funcd/internal/store"
 )
 
@@ -103,33 +104,35 @@ func (s *search) visit(p string) error {
 	return nil
 }
 
-// CheckSecretsKey requires the restore's secrets key to have the fingerprint m names, or both to be absent; else
-// fault.Invalid naming that fingerprint and the escrow file matching it, if any. nil configured ⇒ no key.
-func CheckSecretsKey(m backup.Manifest, configured []byte, dir string) error {
-	const op = "escrow.CheckSecretsKey"
-	got := ""
-	if configured != nil {
-		got = envelope.Fingerprint(configured)
+// CheckSecretsKeys requires each Secrets key that a backup's manifest names to be the restore's current or previous one
+// (ADR-0380 Decision 7), so a backup from before a change of the key restores under the new one. A manifest that names
+// no key holds plaintext, which needs a restore without a key or with PreviousNone. A miss is fault.Invalid naming the
+// fingerprint and the escrow file that has it, if any.
+func CheckSecretsKeys(named backup.Keys, have aesgcm.Keys, dir string) error {
+	const op = "escrow.CheckSecretsKeys"
+	configured := envelope.SecretsKeys(have)
+	has := []string{cmp.Or(configured.SecretsKey, backup.NoSecretsKey)}
+	if configured.PreviousSecretsKey != "" {
+		has = append(has, configured.PreviousSecretsKey)
 	}
-	switch {
-	case got == m.SecretsKey:
-		return nil
-	case m.SecretsKey == "":
-		return fault.Invalidf(op, "secrets.encryptionKeyFile is set (fingerprint %s) but generation %d names no "+
-			"secrets key: unset it", got, m.Generation)
-	}
-	hint := "no escrow file matches it"
-	if dir != "" {
-		if p, err := Find(dir, SecretsDir, m.SecretsKey); err == nil {
-			hint = "the escrow file " + p + " matches it"
+	for _, fp := range []string{cmp.Or(named.SecretsKey, backup.NoSecretsKey), named.PreviousSecretsKey} {
+		switch {
+		case fp == "" || slices.Contains(has, fp):
+		case fp == backup.NoSecretsKey:
+			return fault.Invalidf(op, "it holds Secret values in plaintext and secrets.encryptionKeyFile is set (fingerprint %s): "+
+				"set secrets.previous.none to encrypt them with it, or unset secrets.encryptionKeyFile", configured.SecretsKey)
+		default:
+			hint := "no escrow file matches it"
+			if dir != "" {
+				if p, err := Find(dir, SecretsDir, fp); err == nil {
+					hint = "the escrow file " + p + " matches it"
+				}
+			}
+			return fault.Invalidf(op, "it holds Secret values under the secrets key %s, and secrets.encryptionKeyFile and "+
+				"secrets.previous have %s; %s", fp, strings.Join(has, " and "), hint)
 		}
 	}
-	have := got
-	if have == "" {
-		have = "none"
-	}
-	return fault.Invalidf(op, "generation %d was written under secrets key %s and secrets.encryptionKeyFile has %s; "+
-		"%s", m.Generation, m.SecretsKey, have, hint)
+	return nil
 }
 
 // MasterPlan is what a restore does with the master secret after the load: write Install, when set, to Path 0600;

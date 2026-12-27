@@ -25,14 +25,16 @@ import (
 )
 
 // Point is a restore point (n, m) of the KV chain (ADR-0209 Decision 4); segment 0 is the base alone. Class is the
-// base's, "" once it is gone; At is when m's export began; Funcd is the walk's highest stamp. Restorable: base n and
-// segment m are complete, the walk reaches m, and no manifest on it has a higher format.
+// base's, "" once it is gone; At is when m's export began; Funcd is the walk's highest stamp; SecretsKey and
+// PreviousSecretsKey are m's manifest's. Restorable: base n and segment m are complete, the walk reaches m, and no
+// manifest on it has a higher format.
 type Point struct {
-	Chain, Segment uint64
-	Class          backup.Class
-	At             time.Time
-	Funcd          string
-	Restorable     bool
+	Chain, Segment                 uint64
+	Class                          backup.Class
+	At                             time.Time
+	Funcd                          string
+	SecretsKey, PreviousSecretsKey string
+	Restorable                     bool
 }
 
 // stored is one base or segment the listing shows, with its manifest once read.
@@ -190,7 +192,8 @@ func points(chains map[uint64]*chain) []Point {
 			if m > 0 {
 				s = c.segs[m]
 			}
-			p := Point{Chain: n, Segment: m, Class: c.class, At: time.Time(s.man.At), Funcd: s.man.Funcd}
+			p := Point{Chain: n, Segment: m, Class: c.class, At: time.Time(s.man.At), Funcd: s.man.Funcd,
+				SecretsKey: s.man.SecretsKey, PreviousSecretsKey: s.man.PreviousSecretsKey}
 			if _, _, funcd, err := c.walk(n, m); err == nil {
 				p.Funcd, p.Restorable = funcd, true
 			}

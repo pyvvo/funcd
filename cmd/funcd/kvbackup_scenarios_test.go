@@ -126,7 +126,7 @@ func TestScenarioInheritsPlatformTarget(t *testing.T) {
 	start := func(t *testing.T, cfg config.Config) {
 		t.Helper()
 		log := slog.New(slog.NewTextHandler(io.Discard, nil))
-		sealer, err := envelope.FromConfig(cfg, bytes.Repeat([]byte{7}, 32), log)
+		sealer, err := envelope.FromConfig(cfg, bytes.Repeat([]byte{7}, 32), nil, log)
 		require.NoError(t, err)
 		runs, target, err := backupRunner(ctx, cfg, sealer, backupMeter(nil), log, nil)
 		require.NoError(t, err)
@@ -309,7 +309,7 @@ func TestScenarioRestoreAnyPoint(t *testing.T) {
 	out, err := runRestore(t, "list", "--config", twoPath, "--from", gocloud.FileURL(target))
 	require.NoError(t, err)
 	require.Contains(t, out, "KV POINT")
-	require.Regexp(t, `\n1/5 +\S+ +\S+ +\S+ +restorable\n`, out)
+	require.Regexp(t, `\n1/5 +\S+ +\S+ +\S+ +- +restorable\n`, out)
 
 	_, err = runRestore(t, "kv", "--config", twoPath, "1/2")
 	require.NoError(t, err)
@@ -405,7 +405,7 @@ func TestRestoreListKVOnlyConfig(t *testing.T) {
 	out, err := runRestore(t, "list", "--config", path)
 	require.NoError(t, err)
 	require.NotContains(t, out, "GENERATION", "no platform target to list")
-	require.Regexp(t, `\n1/5 +\S+ +\S+ +\S+ +restorable\n`, out)
+	require.Regexp(t, `\n1/5 +\S+ +\S+ +\S+ +- +restorable\n`, out)
 	out, err = runRestore(t, "inspect", "--config", path, "--kv", "1/5", "-o", "json")
 	require.NoError(t, err)
 	require.Contains(t, out, `"segment": 5`)

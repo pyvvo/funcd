@@ -1,10 +1,10 @@
 package secret
 
 import (
-	"bytes"
 	"encoding/hex"
 
 	"github.com/pyvvo/funcd/api/fault"
+	"github.com/pyvvo/funcd/internal/backup"
 	"github.com/pyvvo/funcd/internal/backup/envelope"
 	"github.com/pyvvo/funcd/internal/secrets"
 	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
@@ -57,30 +57,45 @@ const (
 	sealedOverhead = 1 + printLen + 12 + 16
 )
 
-// Sealer turns a Store's values into what the KV engine keeps, and back.
+// Sealer turns a Store's values into what the KV engine keeps, and back. While the operator replaces the Secrets key, it
+// also opens what the previous one sealed, or the plaintext of a server that had none (ADR-0380 Decision 2).
 type Sealer struct {
 	mode  Mode
-	key   []byte
-	print []byte
+	keys  aesgcm.Keys
+	named backup.Keys // keys, by the names that frames and manifests give them
+	print []byte      // the current key's fingerprint, as a frame holds it
 }
 
-// NewSealer builds the sealer of mode; key is the 32-byte Secrets key, with ModeSealed only.
-func NewSealer(mode Mode, key []byte) (Sealer, error) {
+// NewSealer builds the sealer of mode; it uses keys with ModeSealed only.
+func NewSealer(mode Mode, keys aesgcm.Keys) (Sealer, error) {
 	const op = "secret.NewSealer"
-	if (mode == ModeSealed) != (key != nil) {
-		return Sealer{}, fault.Invalidf(op, "a Secrets key goes with sealed Stores, and only with them")
-	}
-	if key == nil {
+	if mode != ModeSealed {
 		return Sealer{mode: mode}, nil
 	}
-	if _, err := aesgcm.NewAESEncryptor(key); err != nil {
-		return Sealer{}, fault.Wrapf(err, fault.KindOf(err), op, "the Secrets key")
+	if keys.Current == nil {
+		return Sealer{}, fault.Invalidf(op, "sealed Stores need a Secrets key")
 	}
-	p, err := hex.DecodeString(envelope.Fingerprint(key))
+	if err := keys.Check(op); err != nil {
+		return Sealer{}, err
+	}
+	named := envelope.SecretsKeys(keys)
+	p, err := hex.DecodeString(named.SecretsKey)
 	if err != nil || len(p) != printLen {
 		return Sealer{}, fault.Internalf(op, "the Secrets key's fingerprint is not %d bytes", printLen)
 	}
-	return Sealer{mode: mode, key: bytes.Clone(key), print: p}, nil
+	return Sealer{mode: mode, keys: keys, named: named, print: p}, nil
+}
+
+// keyOf is the key that stored's frame names, as a backup's manifest names one: a fingerprint, or backup.NoSecretsKey for
+// a value in plaintext; "" when the frame names none, so no key opens it.
+func keyOf(stored []byte) string {
+	switch {
+	case len(stored) > 0 && stored[0] == framePlain:
+		return backup.NoSecretsKey
+	case len(stored) > printLen && stored[0] == frameSealed:
+		return hex.EncodeToString(stored[1 : 1+printLen])
+	}
+	return ""
 }
 
 // Ready is ErrStoreNotReady, naming the reason, while Stores take no value.
@@ -101,37 +116,69 @@ func (s Sealer) Seal(record string, value []byte) ([]byte, error) {
 	if s.mode != ModeSealed {
 		return append([]byte{framePlain}, value...), nil
 	}
-	sealed, err := aesgcm.Seal(s.key, value, []byte(record))
+	sealed, err := aesgcm.Seal(s.keys.Current, value, []byte(record))
 	if err != nil {
 		return nil, err
 	}
 	return append(append([]byte{frameSealed}, s.print...), sealed...), nil
 }
 
-// Open is the value stored at record. A server with a Secrets key opens sealed values only, and one without plain ones
-// only, also while its Stores take no value, so a Backup copies what an earlier configuration left. Anything else is
-// fault.Internal: its message names no value.
+// Open is the value stored at record. A server with a Secrets key opens what that key or the previous one sealed, and
+// plaintext only when it had no key before. One without a key opens plaintext only, also while its Stores take no value,
+// so a Backup copies what an earlier configuration left. Anything else is fault.Internal: its message names no value.
 func (s Sealer) Open(record string, stored []byte) ([]byte, error) {
 	const op = "secret.Open"
-	if len(stored) == 0 {
-		return nil, fault.Internalf(op, "the value at %q has no frame", record)
-	}
-	frame, rest := stored[0], stored[1:]
+	name := keyOf(stored)
+	key := s.keys.Current
 	switch {
-	case frame == framePlain && s.mode != ModeSealed:
-		return rest, nil
-	case frame == framePlain:
+	case name == "":
+		return nil, fault.Internalf(op, "the value at %q has a frame that names no key", record)
+	case name == backup.NoSecretsKey && (s.mode != ModeSealed || s.keys.PreviousNone):
+		return stored[1:], nil
+	case name == backup.NoSecretsKey:
 		return nil, fault.Internalf(op, "the value at %q is in plaintext, and this server opens encrypted values only", record)
-	case frame != frameSealed:
-		return nil, fault.Internalf(op, "the value at %q has an unknown frame", record)
 	case s.mode != ModeSealed:
 		return nil, fault.Internalf(op, "the value at %q is encrypted, and this server has no Secrets key", record)
-	case len(rest) < printLen || !bytes.Equal(rest[:printLen], s.print):
+	case name == s.named.PreviousSecretsKey:
+		key = s.keys.Previous
+	case name != s.named.SecretsKey:
 		return nil, fault.Internalf(op, "the value at %q is encrypted with another Secrets key", record)
 	}
-	value, err := aesgcm.Open(s.key, rest[printLen:], []byte(record))
+	value, err := aesgcm.Open(key, stored[1+printLen:], []byte(record))
 	if err != nil {
 		return nil, fault.Internalf(op, "the value at %q does not open: it was changed or moved", record)
 	}
 	return value, nil
+}
+
+// stale reports whether stored still needs the key that the current one replaces.
+func (s Sealer) stale(stored []byte) bool {
+	return s.named.PreviousSecretsKey != "" && keyOf(stored) == s.named.PreviousSecretsKey
+}
+
+// Reseal is stored, the value kept for record, sealed under the current key, and whether that changed it. Its error is a
+// value that needs the previous key and does not open.
+func (s Sealer) Reseal(record string, stored []byte) (out []byte, changed bool, err error) {
+	if !s.stale(stored) {
+		return stored, false, nil
+	}
+	value, err := s.Open(record, stored)
+	if err != nil {
+		return stored, false, err
+	}
+	out, err = s.Seal(record, value)
+	return out, err == nil, err
+}
+
+// Copy is stored as the quarantine keeps or returns it: a copy written under the previous key could land behind a change
+// of the key that has listed its values already (ADR-0380 Decision 5). A value that does not open moves as it is.
+func (s Sealer) Copy(record string, stored []byte) ([]byte, error) {
+	if !s.stale(stored) {
+		return stored, nil
+	}
+	value, err := s.Open(record, stored)
+	if err != nil {
+		return stored, nil //nolint:nilerr // its reads fail wherever it is kept
+	}
+	return s.Seal(record, value)
 }

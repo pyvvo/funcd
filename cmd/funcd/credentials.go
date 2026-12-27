@@ -216,6 +216,7 @@ type secretFile struct{ key, path string }
 func secretFiles(cfg config.Config) []secretFile {
 	all := []secretFile{
 		{"secrets.encryptionKeyFile", cfg.Secrets.EncryptionKeyFile},
+		{"secrets.previous.encryptionKeyFile", cfg.Secrets.Previous.EncryptionKeyFile},
 		{"backup.credentialsFile", cfg.Backup.CredentialsFile},
 		{"blob.credentialsFile", cfg.Blob.CredentialsFile},
 		{"kvstore.backup.credentialsFile", cfg.Kvstore.Backup.CredentialsFile},

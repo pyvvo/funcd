@@ -14,7 +14,9 @@ import (
 
 	"github.com/pyvvo/funcd/api/fault"
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	"github.com/pyvvo/funcd/internal/backup"
 	"github.com/pyvvo/funcd/internal/backup/envelope"
+	"github.com/pyvvo/funcd/internal/backup/escrow"
 	"github.com/pyvvo/funcd/internal/blob"
 	kvbadger "github.com/pyvvo/funcd/internal/kvstore/badger"
 	"github.com/pyvvo/funcd/internal/platform/config"
@@ -68,10 +70,10 @@ func writeKVRows(out io.Writer, ps []kvbadger.Point) error {
 		return nil
 	}
 	w := &errWriter{w: out}
-	w.printf("\n%-24s %-12s %-24s %-14s %s\n", "KV POINT", "CLASS", "AT", "FUNCD", "STATE")
+	w.printf("\n%-24s %-12s %-24s %-14s %-34s %s\n", "KV POINT", "CLASS", "AT", "FUNCD", "SECRETS KEY", "STATE")
 	for _, p := range ps {
-		w.printf("%-24s %-12s %-24s %-14s %s\n", fmt.Sprintf("%d/%d", p.Chain, p.Segment), cmp.Or(string(p.Class), "-"),
-			v1.NewTimestamp(p.At).String(), cmp.Or(p.Funcd, "-"), kvState(p))
+		w.printf("%-24s %-12s %-24s %-14s %-34s %s\n", fmt.Sprintf("%d/%d", p.Chain, p.Segment), cmp.Or(string(p.Class), "-"),
+			v1.NewTimestamp(p.At).String(), cmp.Or(p.Funcd, "-"), secretsKeyColumn(p.SecretsKey, p.PreviousSecretsKey), kvState(p))
 	}
 	return w.err
 }
@@ -150,6 +152,9 @@ func newRestoreKVCmd(out io.Writer) *cobra.Command {
 			if err := restore.CheckVersion(p.Funcd, version.Version); err != nil {
 				return err
 			}
+			if err := checkKVKeys(cfg, p, f.escrow); err != nil {
+				return err
+			}
 			h, err := beginRestoreHold(cfg.Storage.DataDir, "kv")
 			if err != nil {
 				return err
@@ -171,15 +176,34 @@ func newRestoreKVCmd(out io.Writer) *cobra.Command {
 	return cmd
 }
 
-// kvInspectReport is what `restore inspect --kv` prints: the point and its version verdict.
+// checkKVKeys requires each Secrets key that p's manifest names to be configured (ADR-0380 Decision 7). One that names
+// none, from a server without a key or a funcd from before the change, is left to the next start's check of its values.
+func checkKVKeys(cfg config.Config, p kvbadger.Point, escrowDir string) error {
+	if p.SecretsKey == "" {
+		return nil
+	}
+	keys, err := envelope.ReadSecretsKeys(cfg)
+	if err != nil {
+		return err
+	}
+	err = escrow.CheckSecretsKeys(backup.Keys{SecretsKey: p.SecretsKey, PreviousSecretsKey: p.PreviousSecretsKey}, keys, escrowDir)
+	if err != nil {
+		return fault.Wrapf(err, fault.KindOf(err), "funcd restore kv", "KV point %d/%d", p.Chain, p.Segment)
+	}
+	return nil
+}
+
+// kvInspectReport is what `restore inspect --kv` prints: the point, the Secrets keys it needs and its version verdict.
 type kvInspectReport struct {
-	Chain      uint64 `json:"chain"`
-	Segment    uint64 `json:"segment"`
-	Class      string `json:"class,omitempty"`
-	At         string `json:"at"`
-	Funcd      string `json:"funcd"`
-	Restorable bool   `json:"restorable"`
-	Version    string `json:"version"`
+	Chain              uint64 `json:"chain"`
+	Segment            uint64 `json:"segment"`
+	Class              string `json:"class,omitempty"`
+	At                 string `json:"at"`
+	Funcd              string `json:"funcd"`
+	SecretsKey         string `json:"secretsKey,omitempty"`
+	PreviousSecretsKey string `json:"previousSecretsKey,omitempty"`
+	Restorable         bool   `json:"restorable"`
+	Version            string `json:"version"`
 }
 
 func inspectKV(ctx context.Context, out io.Writer, f *restoreFlags, point, output string) error {
@@ -196,7 +220,7 @@ func inspectKV(ctx context.Context, out io.Writer, f *restoreFlags, point, outpu
 		return err
 	}
 	rep := kvInspectReport{Chain: p.Chain, Segment: p.Segment, Class: string(p.Class), At: v1.NewTimestamp(p.At).String(),
-		Funcd: p.Funcd, Restorable: p.Restorable, Version: "restores"}
+		Funcd: p.Funcd, SecretsKey: p.SecretsKey, PreviousSecretsKey: p.PreviousSecretsKey, Restorable: p.Restorable, Version: "restores"}
 	if err := restore.CheckVersion(p.Funcd, version.Version); err != nil {
 		rep.Version = err.Error()
 	}

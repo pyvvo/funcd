@@ -62,6 +62,7 @@ import (
 	"github.com/pyvvo/funcd/internal/platform/stopsignal"
 	fnruntime "github.com/pyvvo/funcd/internal/runtime"
 	"github.com/pyvvo/funcd/internal/runtime/process"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	addonsvc "github.com/pyvvo/funcd/internal/services/addon"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	sqldevengine "github.com/pyvvo/funcd/internal/sql/devengine"
@@ -1635,7 +1636,7 @@ func buildPersistDrivers(op string, plan persistPlan) (opts []funcd.Option, kv k
 		if e != nil {
 			return fail(e)
 		}
-		opts = append(opts, funcd.WithSecretStores(secretsvc.ModeSealed, key))
+		opts = append(opts, funcd.WithSecretStores(secretsvc.ModeSealed, aesgcm.Keys{Current: key}))
 	}
 
 	if plan.blobDir != "" {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/pyvvo/funcd/api/fault"
 	"github.com/pyvvo/funcd/internal/platform/config"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/pkg/funcd"
 )
@@ -41,11 +42,10 @@ func TestSecretStoreModeOfAConfig(t *testing.T) {
 			cfg.Secrets.EncryptionKeyFile = "/etc/funcd/secret.key"
 		}
 		var logs bytes.Buffer
-		mode, got := secretStoreMode(cfg, tc.key, slog.New(slog.NewTextHandler(&logs, nil)))
+		mode := secretStoreMode(cfg, tc.key != nil, slog.New(slog.NewTextHandler(&logs, nil)))
 		require.Equal(t, tc.want, mode, name)
-		require.Equal(t, tc.want == secretsvc.ModeSealed, got != nil, "%s: a key goes with sealed values only", name)
 		require.Equal(t, tc.warns, logs.Len() > 0, "%s: %s", name, logs.String())
-		_, err := funcd.New(funcd.InMemory(), funcd.WithSecretStores(mode, got))
+		_, err := funcd.New(funcd.InMemory(), funcd.WithSecretStores(mode, aesgcm.Keys{Current: tc.key}))
 		require.NoError(t, err, name)
 	}
 }
@@ -56,8 +56,8 @@ func TestSecretStoreModeOfAConfig(t *testing.T) {
 func TestUnsealedKVBackupOfPlainStores(t *testing.T) {
 	t.Parallel()
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
-	start := func(cfg config.Config, key []byte) error {
-		kv, _, closeKV, err := buildKVStore(context.Background(), cfg, nil, quiet, kvBackupDeps{secretsKey: key})
+	start := func(cfg config.Config, keys aesgcm.Keys) error {
+		kv, _, closeKV, err := buildKVStore(context.Background(), cfg, nil, quiet, kvBackupDeps{keys: keys})
 		if err == nil {
 			require.NoError(t, kv.(io.Closer).Close())
 			require.NoError(t, closeKV())
@@ -71,22 +71,27 @@ func TestUnsealedKVBackupOfPlainStores(t *testing.T) {
 		require.NoError(t, kv.Put(context.Background(), record, []byte("\x00v")))
 		require.NoError(t, kv.(io.Closer).Close())
 	}
-	require.NoError(t, start(kvTargetCfg(t), nil), "no Store took a value")
+	require.NoError(t, start(kvTargetCfg(t), aesgcm.Keys{}), "no Store took a value")
 
 	allowed := kvTargetCfg(t)
 	allowed.Secrets.AllowUnencryptedStores = true
-	err := start(allowed, nil)
+	err := start(allowed, aesgcm.Keys{})
 	require.Equal(t, fault.Invalid, fault.KindOf(err), "%v", err)
 	require.ErrorContains(t, err, "kvstore.backup.encryption.none")
 
 	for _, record := range []string{".secret/default/connections/a", ".quarantine.secret/default/connections/20261227T000000.000Z/data/a"} {
 		left := kvTargetCfg(t)
 		put(left, record)
-		err := start(left, nil)
+		err := start(left, aesgcm.Keys{})
 		require.Equal(t, fault.Invalid, fault.KindOf(err), "%s: %v", record, err)
 		require.ErrorContains(t, err, "in plaintext")
 		keyed := left
 		keyed.Secrets.EncryptionKeyFile = "/etc/funcd/secret.key"
-		require.NoError(t, start(keyed, bytes.Repeat([]byte("k"), 32)), "with a key every value is sealed")
+		key := bytes.Repeat([]byte("k"), 32)
+		err = start(keyed, aesgcm.Keys{Current: key})
+		require.Equal(t, fault.Invalid, fault.KindOf(err), "%s: %v", record, err)
+		require.ErrorContains(t, err, "secrets.previous.none", "a first key names what it finds in plaintext (ADR-0380)")
+		err = start(keyed, aesgcm.Keys{Current: key, PreviousNone: true})
+		require.ErrorContains(t, err, "in plaintext", "and no unsealed backup carries it meanwhile")
 	}
 }

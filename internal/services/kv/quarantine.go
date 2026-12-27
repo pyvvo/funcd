@@ -203,7 +203,7 @@ func (q Quarantine) Return(ctx context.Context, ref quarantine.Ref, since time.T
 }
 
 // copyKeys puts under dst every key under src, its suffix kept, and its expiry with it, so a quarantined claim expires
-// when it would have (ADR-0320); a key that expired meanwhile is left out.
+// when it would have (ADR-0320); a key that expired meanwhile is left out. Each value is the space's Copy of it.
 func (q Quarantine) copyKeys(ctx context.Context, src, dst string) error {
 	keys, err := q.r.kv.List(ctx, src)
 	if err != nil {
@@ -215,7 +215,9 @@ func (q Quarantine) copyKeys(ctx context.Context, src, dst string) error {
 		if c == nil {
 			v, found, err := q.r.kv.Get(ctx, k)
 			if err == nil && found {
-				err = q.r.kv.Put(ctx, to, v)
+				if v, err = q.copied(k, v); err == nil {
+					err = q.r.kv.Put(ctx, to, v)
+				}
 			}
 			if err != nil {
 				return err
@@ -224,11 +226,21 @@ func (q Quarantine) copyKeys(ctx context.Context, src, dst string) error {
 		}
 		e, found, err := c.GetEntry(ctx, k)
 		if err == nil && found {
-			_, err = c.PutIf(ctx, to, e.Value, kvstore.Write{ExpiresAt: e.ExpiresAt})
+			if e.Value, err = q.copied(k, e.Value); err == nil {
+				_, err = c.PutIf(ctx, to, e.Value, kvstore.Write{ExpiresAt: e.ExpiresAt})
+			}
 		}
 		if err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func (q Quarantine) copied(key string, stored []byte) ([]byte, error) {
+	record, ok := q.r.space.Record(key)
+	if q.r.space.Copy == nil || !ok {
+		return stored, nil
+	}
+	return q.r.space.Copy(record, stored)
 }

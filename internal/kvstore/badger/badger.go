@@ -80,13 +80,14 @@ func WithBackup(b Backup) Option { return func(c *config) { c.backup = b } }
 func WithCDC(cdc CDC) Option { return func(c *config) { c.cdc = cdc } }
 
 // writeReq is one write the gateway applies. cond, when set, is checked in the write's txn against the committed key;
-// reap, when set, makes it the sweeper's delete of the entry that expired at that second; versioned asks for the key's
-// version once the txn committed; res is the outcome apply records.
+// reap, when set, makes it the sweeper's delete of the entry that expired at that second; dropOlder is Write.DropOlder;
+// versioned asks for the key's version once the txn committed; res is the outcome apply records.
 type writeReq struct {
 	key       string
 	val       []byte
 	del       bool
 	expiresAt uint64
+	dropOlder bool
 	cond      *kvstore.Write
 	reap      uint64
 	versioned bool
@@ -271,16 +272,17 @@ func (d *driver) apply(txn *badger.Txn, r *writeReq) error {
 	}
 	r.res.Done = true
 	op, err := OpPut, error(nil)
-	switch {
-	case r.del:
+	if r.del {
 		op, err = OpDelete, d.stageDelete(txn, r.key)
-	case r.expiresAt != 0:
-		err = txn.SetEntry(&badger.Entry{Key: []byte(r.key), Value: r.val, ExpiresAt: r.expiresAt})
-		if err == nil {
+	} else {
+		e := &badger.Entry{Key: []byte(r.key), Value: r.val, ExpiresAt: r.expiresAt}
+		if r.dropOlder {
+			e = e.WithDiscard()
+		}
+		err = txn.SetEntry(e)
+		if err == nil && r.expiresAt != 0 {
 			err = txn.Set(expiryKey(r.expiresAt, r.key), nil)
 		}
-	default:
-		err = txn.Set([]byte(r.key), r.val)
 	}
 	if err != nil || d.cdc == nil {
 		return err
@@ -519,7 +521,7 @@ func (d *driver) PutIf(ctx context.Context, key string, value []byte, w kvstore.
 	if err := kvstore.CheckWrite("kvbadger.PutIf", w); err != nil {
 		return kvstore.Result{}, err
 	}
-	r := &writeReq{key: key, val: bytes.Clone(value), expiresAt: w.ExpiryOf(time.Now()), versioned: true}
+	r := &writeReq{key: key, val: bytes.Clone(value), expiresAt: w.ExpiryOf(time.Now()), dropOlder: w.DropOlder, versioned: true}
 	if w.IfAbsent || w.IfVersion != "" {
 		r.cond = &w
 	}

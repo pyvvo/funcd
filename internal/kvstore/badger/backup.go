@@ -65,7 +65,8 @@ const (
 // RebaselineRetry ⇒ 1h; a nil Logger ⇒ slog.Default(). Ready is the target's Ready then Conditional (ADR-0203), nil ⇒
 // ready and conditional; Seal and Recipients are ADR-0204's, nil Seal ⇒ unsealed; Record is ADR-0205's
 // Recorder("kv"), called after each run, nil ⇒ log only; Retention is the bases' ladder (Decision 5); Hold is
-// ADR-0206's gate, nil ⇒ never held.
+// ADR-0206's gate, nil ⇒ never held. SecretsKeys names the Secrets keys that the KV data may need, asked before each
+// export reads it (ADR-0380 Decision 6), nil ⇒ none.
 type BackupConfig struct {
 	Interval, Rebaseline, RebaselineRetry time.Duration
 	ChunkBytes                            int
@@ -73,6 +74,7 @@ type BackupConfig struct {
 	Ready                                 func(context.Context) (conditional bool, err error)
 	Seal                                  backup.Seal
 	Recipients                            []string
+	SecretsKeys                           func() backup.Keys
 	Record                                func(start time.Time, err error)
 	Retention                             backup.Retention
 	Hold                                  interface{ Held() bool }
@@ -80,17 +82,20 @@ type BackupConfig struct {
 
 // ChainManifest is a base's or a segment's manifest.yaml, created last (Decision 4): Segment 0 is the base; Since
 // and To are the Badger versions covered; At is when the export's read began; Store is the stored bytes; no
-// Recipients ⇒ unsealed.
+// Recipients ⇒ unsealed. SecretsKey and PreviousSecretsKey are backup.Keys', for the point this manifest ends: a
+// change of the key writes every value it seals again into the segments before it ends.
 type ChainManifest struct {
-	Format     int              `json:"format"`
-	Chain      uint64           `json:"chain"`
-	Segment    uint64           `json:"segment"`
-	Since      uint64           `json:"since"`
-	To         uint64           `json:"to"`
-	At         v1.Timestamp     `json:"at"`
-	Funcd      string           `json:"funcd"`
-	Store      backup.StoreFile `json:"store"`
-	Recipients []string         `json:"recipients,omitempty"`
+	Format             int              `json:"format"`
+	Chain              uint64           `json:"chain"`
+	Segment            uint64           `json:"segment"`
+	Since              uint64           `json:"since"`
+	To                 uint64           `json:"to"`
+	At                 v1.Timestamp     `json:"at"`
+	Funcd              string           `json:"funcd"`
+	Store              backup.StoreFile `json:"store"`
+	SecretsKey         string           `json:"secretsKey,omitempty"`
+	PreviousSecretsKey string           `json:"previousSecretsKey,omitempty"`
+	Recipients         []string         `json:"recipients,omitempty"`
 }
 
 // exporter implements the ADR-0066 Backup seam (ADR-0067, ADR-0209): version-watermarked incremental segments of
@@ -198,7 +203,7 @@ func (b *exporter) Ship(ctx context.Context) (uint64, error) {
 		st, _, err = b.readState(ctx)
 		return st.cursor, err
 	}
-	at := b.clock.Now()
+	at, keys := b.clock.Now(), b.secretsKeys()
 	w := b.newChunkWriter(ctx, incDir(st.chain, st.next), conditional, func() error {
 		return b.writeState(chainState{cursor: st.cursor, chain: st.chain, next: st.next + 1})
 	})
@@ -213,7 +218,8 @@ func (b *exporter) Ship(ctx context.Context) (uint64, error) {
 	if to <= st.cursor { // no new versions: nothing put unless a part was full, cursor unchanged
 		return st.cursor, w.err
 	}
-	m := ChainManifest{Chain: st.chain, Segment: st.next, Since: st.cursor, To: to, At: v1.NewTimestamp(at)}
+	m := ChainManifest{Chain: st.chain, Segment: st.next, Since: st.cursor, To: to, At: v1.NewTimestamp(at),
+		SecretsKey: keys.SecretsKey, PreviousSecretsKey: keys.PreviousSecretsKey}
 	if err := b.finish(ctx, w, sealed, m); err != nil {
 		return st.cursor, err
 	}
@@ -248,7 +254,7 @@ func (b *exporter) rebaseline(ctx context.Context, conditional bool) error {
 	if err != nil {
 		return err
 	}
-	n, at := high+1, b.clock.Now()
+	n, at, keys := high+1, b.clock.Now(), b.secretsKeys()
 	class := backup.ClassFor(l.entries, at, b.cfg.Retention)
 	w := b.newChunkWriter(ctx, baseDir(class, n), conditional, nil)
 	sealed, err := w.seal(b.cfg.Seal)
@@ -259,7 +265,8 @@ func (b *exporter) rebaseline(ctx context.Context, conditional bool) error {
 	if berr != nil {
 		return fault.Internalf(op, "badger full backup: %v", berr)
 	}
-	if err := b.finish(ctx, w, sealed, ChainManifest{Chain: n, To: to, At: v1.NewTimestamp(at)}); err != nil {
+	m := ChainManifest{Chain: n, To: to, At: v1.NewTimestamp(at), SecretsKey: keys.SecretsKey, PreviousSecretsKey: keys.PreviousSecretsKey}
+	if err := b.finish(ctx, w, sealed, m); err != nil {
 		return err
 	}
 	if err := b.writeState(chainState{cursor: to, chain: n, next: 1}); err != nil {
@@ -288,6 +295,13 @@ func (b *exporter) finish(ctx context.Context, w *chunkWriter, sealed io.WriteCl
 		return fault.Wrapf(err, fault.Internal, "kvbadger.backup", "encode the manifest")
 	}
 	return w.put(ctx, w.prefix+manifestName, data)
+}
+
+func (b *exporter) secretsKeys() backup.Keys {
+	if b.cfg.SecretsKeys == nil {
+		return backup.Keys{}
+	}
+	return b.cfg.SecretsKeys()
 }
 
 func (b *exporter) ready(ctx context.Context) (bool, error) {

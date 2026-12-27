@@ -13,6 +13,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"sort"
 	"strconv"
 	"sync"
@@ -104,6 +105,20 @@ type Watch interface {
 type Encryptor interface {
 	Encrypt(ctx context.Context, plaintext []byte) ([]byte, error)
 	Decrypt(ctx context.Context, ciphertext []byte) ([]byte, error)
+}
+
+// Resealer is an Encryptor that also opens what it no longer seals (ADR-0380). Reseal is data sealed as Encrypt seals
+// now, or data itself and false when it already is.
+type Resealer interface {
+	Encryptor
+	Reseal(ctx context.Context, data []byte) (out []byte, changed bool, err error)
+}
+
+// KeyReplacer is a capability of New's Store beyond the port (ADR-0380 Decision 4). Reseal seals again each stored
+// record of kind that the kind's Resealer changes, one transaction each, and returns how many it wrote. It mints no
+// revision and sends no event: the objects stay the same. A record that does not open is in err, and the others go on.
+type KeyReplacer interface {
+	Reseal(ctx context.Context, kind v1.Kind) (int, error)
 }
 
 // Option configures a Store at construction (functional options, ADR-0002).
@@ -665,6 +680,57 @@ func (s *store) encode(ctx context.Context, k v1.Kind, obj v1.Object) ([]byte, e
 		return ct, nil
 	}
 	return raw, nil
+}
+
+// Reseal implements KeyReplacer.
+func (s *store) Reseal(ctx context.Context, kind v1.Kind) (int, error) {
+	const op = "store.Reseal"
+	if s.initErr != nil {
+		return 0, s.initErr
+	}
+	enc, ok := s.enc[kind].(Resealer)
+	if !ok {
+		return 0, nil
+	}
+	bucket := kind.GVK().String()
+	var keys []string
+	if err := s.eng.View(ctx, func(tx Txn) error {
+		return tx.Scan(bucket, func(key string, _ []byte) error {
+			keys = append(keys, key)
+			return nil
+		})
+	}); err != nil {
+		return 0, err
+	}
+	n := 0
+	var errs []error
+	for _, key := range keys {
+		changed, err := s.reseal(ctx, enc, bucket, key)
+		if err != nil {
+			errs = append(errs, fault.Wrapf(err, fault.KindOf(err), op, "%s %q", kind, key))
+		}
+		if changed {
+			n++
+		}
+	}
+	return n, errors.Join(errs...)
+}
+
+func (s *store) reseal(ctx context.Context, enc Resealer, bucket, key string) (changed bool, err error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	err = s.eng.Update(ctx, func(tx Txn) error {
+		raw, found, err := tx.Get(bucket, key)
+		if err != nil || !found {
+			return err
+		}
+		var out []byte
+		if out, changed, err = enc.Reseal(ctx, raw); err != nil || !changed {
+			return err
+		}
+		return tx.Put(bucket, key, out)
+	})
+	return changed && err == nil, err
 }
 
 // decode reverses encode: decrypts (if configured) then unmarshals into a typed Object.

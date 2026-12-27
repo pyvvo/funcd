@@ -19,6 +19,7 @@ import (
 	"github.com/pyvvo/funcd/internal/backup/envelope"
 	"github.com/pyvvo/funcd/internal/backup/escrow"
 	"github.com/pyvvo/funcd/internal/blob/s3gateway"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	"github.com/pyvvo/funcd/internal/snapshot"
 	"github.com/pyvvo/funcd/internal/store"
 	"github.com/pyvvo/funcd/internal/store/memory"
@@ -63,22 +64,66 @@ func TestScenarioRestoreNamesSecretsKey(t *testing.T) {
 	m := manifest(k1, nil)
 	dir := escrowDir(t, map[string][]byte{"secrets/2026-10.key": k1, "secrets/old.key": k2})
 
-	err := escrow.CheckSecretsKey(m, k2, dir)
+	err := escrow.CheckSecretsKeys(m.Keys, aesgcm.Keys{Current: k2}, dir)
 	require.Equal(t, fault.Invalid, fault.KindOf(err))
 	require.ErrorContains(t, err, envelope.Fingerprint(k1))
 	require.ErrorContains(t, err, filepath.Join(dir, "secrets", "2026-10.key"))
 
-	err = escrow.CheckSecretsKey(m, k2, escrowDir(t, map[string][]byte{"secrets/old.key": k2}))
+	err = escrow.CheckSecretsKeys(m.Keys, aesgcm.Keys{Current: k2}, escrowDir(t, map[string][]byte{"secrets/old.key": k2}))
 	require.Equal(t, fault.Invalid, fault.KindOf(err))
 	require.ErrorContains(t, err, envelope.Fingerprint(k1))
 	require.ErrorContains(t, err, "no escrow file matches it")
 
-	err = escrow.CheckSecretsKey(m, nil, dir)
+	err = escrow.CheckSecretsKeys(m.Keys, aesgcm.Keys{}, dir)
 	require.Equal(t, fault.Invalid, fault.KindOf(err), "a generation with a secrets key and a restore without one")
-	err = escrow.CheckSecretsKey(manifest(nil, nil), k1, dir)
+	err = escrow.CheckSecretsKeys(backup.Keys{}, aesgcm.Keys{Current: k1}, dir)
 	require.Equal(t, fault.Invalid, fault.KindOf(err), "a restore with a secrets key and a generation without one")
-	require.NoError(t, escrow.CheckSecretsKey(m, k1, ""))
-	require.NoError(t, escrow.CheckSecretsKey(manifest(nil, nil), nil, ""))
+	require.NoError(t, escrow.CheckSecretsKeys(m.Keys, aesgcm.Keys{Current: k1}, ""))
+	require.NoError(t, escrow.CheckSecretsKeys(backup.Keys{}, aesgcm.Keys{}, ""))
+}
+
+// ADR-0380 Decision 7: a backup restores where each Secrets key that it names is the current or the previous one,
+// whichever, so one from before a change restores under the new key. "none", or no key, is plaintext, which needs a
+// server without a key or one that had none. A refusal names what is missing, and the escrow file that has it.
+func TestCheckSecretsKeysOfAChange(t *testing.T) {
+	t.Parallel()
+	k1, k2, k3 := randomKey(t), randomKey(t), randomKey(t)
+	f1, f2 := envelope.Fingerprint(k1), envelope.Fingerprint(k2)
+	dir := escrowDir(t, map[string][]byte{"secrets/2026.key": k1, "secrets/2027.key": k2})
+	before, during, after := backup.Keys{SecretsKey: f1}, backup.Keys{SecretsKey: f2, PreviousSecretsKey: f1}, backup.Keys{SecretsKey: f2}
+	plain, first := backup.Keys{}, backup.Keys{SecretsKey: f1, PreviousSecretsKey: backup.NoSecretsKey}
+	for name, tc := range map[string]struct {
+		named backup.Keys
+		have  aesgcm.Keys
+		wants []string // nothing when the restore goes on
+	}{
+		"before it, under the new key":            {before, aesgcm.Keys{Current: k2, Previous: k1}, nil},
+		"before it, the old key left out":         {before, aesgcm.Keys{Current: k2}, []string{f1, "2026.key"}},
+		"during it":                               {during, aesgcm.Keys{Current: k2, Previous: k1}, nil},
+		"during it, turned back":                  {during, aesgcm.Keys{Current: k1, Previous: k2}, nil},
+		"during it, the old key left out":         {during, aesgcm.Keys{Current: k2}, []string{f1, "2026.key"}},
+		"during it, the new key left out":         {during, aesgcm.Keys{Current: k1}, []string{f2, "2027.key"}},
+		"during it, a third key since":            {during, aesgcm.Keys{Current: k3, Previous: k2}, []string{f1}},
+		"after it":                                {after, aesgcm.Keys{Current: k2}, nil},
+		"after it, secrets.previous still set":    {after, aesgcm.Keys{Current: k2, Previous: k1}, nil},
+		"plaintext, no key":                       {plain, aesgcm.Keys{}, nil},
+		"plaintext, under the first key":          {plain, aesgcm.Keys{Current: k1, PreviousNone: true}, nil},
+		"plaintext, with a key alone":             {plain, aesgcm.Keys{Current: k1}, []string{"in plaintext", "secrets.previous.none"}},
+		"plaintext, with a previous key":          {plain, aesgcm.Keys{Current: k2, Previous: k1}, []string{"in plaintext"}},
+		"during a first key":                      {first, aesgcm.Keys{Current: k1, PreviousNone: true}, nil},
+		"during a first key, previous.none unset": {first, aesgcm.Keys{Current: k1}, []string{"in plaintext"}},
+		"during a first key, another since":       {first, aesgcm.Keys{Current: k2, Previous: k1}, []string{"in plaintext"}},
+	} {
+		err := escrow.CheckSecretsKeys(tc.named, tc.have, dir)
+		if tc.wants == nil {
+			require.NoError(t, err, name)
+			continue
+		}
+		require.Equal(t, fault.Invalid, fault.KindOf(err), "%s: %v", name, err)
+		for _, want := range tc.wants {
+			require.ErrorContains(t, err, want, name)
+		}
+	}
 }
 
 // scenario: master-secret-required — a generation recording master F and an escrow without F refuses naming F; with F

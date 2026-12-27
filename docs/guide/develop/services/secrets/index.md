@@ -276,7 +276,7 @@ A Store's values live in funcd's KV engine, each encrypted with the same key. Wi
 - `kvstore.engine: badger`, which keeps the KV engine's data on disk;
 - `secrets.encryptionKeyFile`. `secrets.allowUnencryptedStores: true` replaces it on a server that has no key: a Store's values are then stored unencrypted.
 
-Keep a copy of the key file away from the server: without it, no encrypted Secret can be read. funcd refuses to start if the stored Secrets do not match the configured encryption mode or key. See [server configuration](../../running-funcd/spec.md#funcdconfigyaml).
+Keep a copy of the key file away from the server: without it, no encrypted Secret can be read. funcd refuses to start while a stored Secret needs a key that its configuration does not name. To change the key, or to encrypt a server that has none, see [Replace the key that encrypts Secrets](../../running-funcd/index.md#replace-the-key-that-encrypts-secrets).
 
 A [BackupSchedule](../../disaster-recovery/index.md#choose-what-a-backup-copies) copies Stores, and a Restore loads them, also on a server with another key. No Backup copies a config Secret: keep its manifest.
 

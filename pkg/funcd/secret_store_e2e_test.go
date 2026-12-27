@@ -12,12 +12,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	v1 "github.com/pyvvo/funcd/api/types/v1alpha1"
+	"github.com/pyvvo/funcd/internal/secrets/aesgcm"
 	secretsvc "github.com/pyvvo/funcd/internal/services/secret"
 	"github.com/pyvvo/funcd/pkg/funcd"
 )
 
 // secretsHandler runs the op a call posts: a put or a del of a key of Secret secret, a get of that key, a list of its
-// keys under a prefix, or any, a get that names no Secret. A refusal is an answer.
+// keys under a prefix, any, a get that names no Secret, or pid, the worker's process. A refusal is an answer.
 const secretsHandler = `export async function handle(ctx, event) {
   const { op, secret = 'connections', key, value } = event.data ?? {};
   try {
@@ -26,6 +27,7 @@ const secretsHandler = `export async function handle(ctx, event) {
       case 'del': await ctx.secret.del(secret, key); return {};
       case 'list': return { keys: await ctx.secret.list(secret, key) };
       case 'any': return { value: (await ctx.secret.get(key)) ?? null };
+      case 'pid': return { value: String(process.pid) };
       default: return { value: (await ctx.secret.get(secret, key)) ?? null };
     }
   } catch (e) { return { error: String(e?.message ?? e) }; }
@@ -194,7 +196,7 @@ func TestScenarioApplyKeepsEntries(t *testing.T) {
 // Functions that bind it are not ready, their call refused rather than their value lost.
 func TestStoreOfAServerWithNoKey(t *testing.T) {
 	t.Parallel()
-	e := startGC(t, funcd.WithSecretStores(secretsvc.ModeNoKey, nil))
+	e := startGC(t, funcd.WithSecretStores(secretsvc.ModeNoKey, aesgcm.Keys{}))
 	e.apply(t, bankAPI())
 	writeStep(t, e.src, "hub", secretsHandler)
 	e.apply(t, hubApp("1.0.0", pushStepImage(t, e.layout, e.src, "hub")))
