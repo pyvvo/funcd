@@ -60,6 +60,9 @@ const (
 // StartAfter; s3 ListAfter then falls back to List (ADR-0184 Decision 4).
 var errNoV2Input = errors.New("s3 listing has no ListObjectsV2 input")
 
+// errStoredKey ends the listing of s3StoredKey before its request goes out.
+var errStoredKey = errors.New("the stored key is read")
+
 // Open adapts a gocloud bucket to blob.Bucket; it is OpenWith with no options.
 //
 //	Open(ctx, "mem://")                       → in-memory (memblob; the cgo-free in-mem driver)
@@ -502,8 +505,12 @@ func (k *bucket) memListAfter(ctx context.Context, prefix, after string, limit i
 	return k.listedAll(objs), next != nil, nil
 }
 
-// s3ListAfter asks for exactly limit keys from StartAfter; S3's truncation sets more.
+// s3ListAfter asks for exactly limit keys from StartAfter, the stored form of after; S3's truncation sets more.
 func (k *bucket) s3ListAfter(ctx context.Context, prefix, after string, limit int) ([]blob.Attributes, bool, error) {
+	start, serr := k.s3StoredKey(ctx, after)
+	if serr != nil && !errors.Is(serr, errNoV2Input) {
+		return nil, false, mapErr("blob.ListAfter", prefix, serr)
+	}
 	opts := &gcblob.ListOptions{
 		Prefix: prefix,
 		BeforeList: func(as func(any) bool) error { //nolint:forbidigo // gocloud's ListOptions.BeforeList fixes this signature
@@ -512,8 +519,7 @@ func (k *bucket) s3ListAfter(ctx context.Context, prefix, after string, limit in
 				return errNoV2Input
 			}
 			// ListPage re-calls the driver with a ContinuationToken to fill a short page; S3 resumes from it.
-			if in.ContinuationToken == nil && after != "" {
-				start := s3EscapeKey(after)
+			if in.ContinuationToken == nil && start != "" {
 				in.StartAfter = &start
 			}
 			return nil
@@ -545,23 +551,29 @@ func (k *bucket) listedAll(objs []*gcblob.ListObject) []blob.Attributes {
 	return out
 }
 
-// s3EscapeKey is s3blob's unexported escapeKey (s3blob.go:718-731; gocloud.dev/internal/escape is not
-// importable): a rune below 0x20 and a "/" after ".." become "__0x<hex>__", so StartAfter seeks in the order
-// S3 lists the stored keys.
-func s3EscapeKey(key string) string {
-	if !strings.ContainsFunc(key, func(c rune) bool { return c < ' ' }) && !strings.Contains(key, "../") {
-		return key
+// s3StoredKey is the key under which S3 holds key, and by which it orders it: the URL's prefix in front, and escaped by
+// s3blob's own rule, which it does not export. It reads that key from the request that a listing under key would send,
+// and sends none; "" stays "".
+func (k *bucket) s3StoredKey(ctx context.Context, key string) (string, error) {
+	if key == "" {
+		return "", nil
 	}
-	r := []rune(key)
-	var b strings.Builder
-	for i, c := range r {
-		if c < ' ' || (i > 1 && c == '/' && r[i-1] == '.' && r[i-2] == '.') {
-			b.WriteString("__0x" + strconv.FormatInt(int64(c), 16) + "__")
-			continue
-		}
-		b.WriteRune(c)
+	var stored string
+	_, _, err := k.b.ListPage(ctx, gcblob.FirstPageToken, 1, &gcblob.ListOptions{
+		Prefix: key,
+		BeforeList: func(as func(any) bool) error { //nolint:forbidigo // gocloud's ListOptions.BeforeList fixes this signature
+			var in *awss3.ListObjectsV2Input
+			if !as(&in) {
+				return errNoV2Input
+			}
+			stored = aws.ToString(in.Prefix)
+			return errStoredKey
+		},
+	})
+	if errors.Is(err, errStoredKey) {
+		return stored, nil
 	}
-	return b.String()
+	return "", err
 }
 
 // fileEscapeKey is fileblob's unexported escapeKey (fileblob.go:323-355) on a "/" separator: a rune below 0x20, a "/"

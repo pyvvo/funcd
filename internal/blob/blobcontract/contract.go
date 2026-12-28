@@ -31,7 +31,7 @@ func RunContract(t *testing.T, newBucket func(t *testing.T) blob.Bucket) {
 	t.Run("attributes-digest", func(t *testing.T) { testAttributesDigest(t, newBucket(t)) })
 	t.Run("put-options-roundtrip", func(t *testing.T) { testPutOptionsRoundtrip(t, newBucket(t)) })
 	t.Run("attributes-not-found", func(t *testing.T) { testAttributesNotFound(t, newBucket(t)) })
-	t.Run("list-after", func(t *testing.T) { testListAfter(t, newBucket(t)) })
+	t.Run("list-after", func(t *testing.T) { ListAfter(t, newBucket(t)) })
 	t.Run("create-if-absent-is-atomic", func(t *testing.T) { CreateIfAbsentIsAtomic(t, newBucket(t)) })
 }
 
@@ -78,9 +78,9 @@ func CreateIfAbsentIsAtomic(t *testing.T, b blob.Bucket) {
 	}
 }
 
-// testListAfter: ListAfter returns the keys under prefix strictly after `after`, sorted, at most limit, with
+// ListAfter: Bucket.ListAfter returns the keys under prefix strictly after `after`, sorted, at most limit, with
 // more true exactly when a further key under prefix exists, and the fields List fills (ADR-0184).
-func testListAfter(t *testing.T, b blob.Bucket) {
+func ListAfter(t *testing.T, b blob.Bucket) {
 	ctx := context.Background()
 	for _, k := range []string{"la/d", "la/b", "lb/x", "la/a", "l", "la/c", "first q", "first pagez", "first page", "first a", "fir"} {
 		if err := b.Put(ctx, k, []byte(k), blob.PutOptions{}); err != nil {
