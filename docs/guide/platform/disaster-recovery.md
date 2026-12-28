@@ -29,6 +29,8 @@ that finds another funcd's copies on the same target writes nothing. funcd delet
 `funcdctl backup status` reads the newest generation, and `funcdctl backup verify` checks one. When the newest
 verified generation is older than `backup.objectives.rpo`, 2 h, funcd logs `backup rpo at risk`. To clear it, verify
 the copies with `funcdctl backup verify` from another machine.
+[Back up the platform](../develop/disaster-recovery/platform-backup.md) sets this backup up, and names the keys to keep
+off the server.
 
 ## Backups and Restores
 
@@ -57,7 +59,7 @@ and `funcd restore blob` bring back KV's stores and Blob's files, and `funcd res
 Secrets key that each one needs. The new host's configuration must name that key, as its current key or as its previous
 one, so a copy from before a change of the key still restores.
 funcd then starts held: its timers, blob sources, Sensors, runs, rollouts, backups and sweeps wait until the operator
-runs `funcdctl hold release`.
+runs `funcdctl hold release`. [Restore the platform](../develop/disaster-recovery/platform-restore.md) gives the steps.
 
 Each namespace with a BackupSchedule stays held for its data. Its schedule first records the copies on its target as
 Backups. The owner then applies a Restore from the newest Backup and runs `funcdctl hold release --namespace`. A

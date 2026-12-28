@@ -230,11 +230,20 @@ func TestAppTemplateResourceIsNoGuideManifest(t *testing.T) {
 }
 
 // The credentials an example applies with: a developer of the namespace default, as funcdctl dev's token is, and an
-// admin, the only role that may apply a cluster-scoped kind such as a Namespace.
+// admin, the only role that may apply what needsAdmin reports.
 const (
 	guideDeveloperToken = "guide-developer-token"
 	guideAdminToken     = "guide-admin-token"
 )
+
+// needsAdmin reports whether only an admin may apply d: a cluster-scoped kind, such as a Namespace, or an in-place
+// Restore, which needs the permission to update its Namespace.
+func needsAdmin(d sdk.ManifestDocument) bool {
+	if r, ok := d.Object.(*v1.Restore); ok {
+		return slices.ContainsFunc(r.Spec.Members, func(m v1.RestoreMember) bool { return m.InPlace })
+	}
+	return !d.Object.GroupVersionKind().Kind.Namespaced()
+}
 
 // unreadImages reads no image of an add-on's kind.
 type unreadImages struct{}
@@ -245,8 +254,8 @@ func (unreadImages) Read(_ context.Context, image string) (v1.RuntimeName, v1.Wo
 
 // applyOnFreshPlatform applies file's documents in order, as funcdctl apply sends them, to a platform assembled over
 // memory, whose write path runs the daemon's validation and admissions. InMemory sets no runtime shim, so the platform
-// fetches no image and runs no function code. A file that holds a cluster-scoped kind applies with the admin
-// credential, and any other file with the developer's.
+// fetches no image and runs no function code. A file that only an admin may apply applies with the admin credential, and
+// any other file with the developer's.
 func applyOnFreshPlatform(t *testing.T, file string) error {
 	t.Helper()
 	data, err := os.ReadFile(file)
@@ -254,7 +263,7 @@ func applyOnFreshPlatform(t *testing.T, file string) error {
 	docs, err := sdk.DecodeManifestDocuments(data)
 	require.NoError(t, err, file)
 	token := guideDeveloperToken
-	if slices.ContainsFunc(docs, func(d sdk.ManifestDocument) bool { return !d.Object.GroupVersionKind().Kind.Namespaced() }) {
+	if slices.ContainsFunc(docs, needsAdmin) {
 		token = guideAdminToken
 	}
 	// An Addon's image comes from a registry that addons.registries lists (the add-ons examples), which no write reads.

@@ -60,7 +60,7 @@ journalctl -u funcd -f             # structured slog output
 ```
 
 The unit runs as the unprivileged `funcd` user, restarts on failure except safe mode's exit status 70 (ADR-0207,
-`examples/restore-runbook.md`), and ships hardened
+[Leave safe mode](guide/develop/disaster-recovery/platform-restore.md#leave-safe-mode)), and ships hardened
 (`NoNewPrivileges`, `ProtectSystem=strict`, `PrivateTmp`, …). It has no capability for network namespaces: the
 containerd runtime runs from the unit of step 2.
 
@@ -127,7 +127,8 @@ It runs `<new binary> version` and refuses an older release, checks that `--unit
 binary, and stops the unit. It then writes a `pre-upgrade` backup generation of the metastore, run state and event
 store, which this version can restore (the platform backup must be on: `backup.target`). It installs the new binary,
 keeping the old one at `<path>.previous`, records the upgrade in `<dataDir>/safemode.json` and starts the unit. It
-prints the generation as `<timeline>/<n>`: the way back (`examples/restore-runbook.md`, "Roll back an upgrade").
+prints the generation as `<timeline>/<n>`: the way back
+([Roll back an upgrade](guide/develop/disaster-recovery/platform-restore.md#roll-back-an-upgrade)).
 
 - A failure before the swap starts the old binary again; a held platform is refused until `funcdctl hold release`.
 - `--config` must name the daemon's config: the unit may set `FUNCD_DATA_DIR`, and this shell may not.

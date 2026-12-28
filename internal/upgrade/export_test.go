@@ -12,3 +12,6 @@ func ParseVersion(bin string, out []byte) (string, error) { return parseVersion(
 func ExecStartPath(out []byte) string { return execStartPath(out) }
 
 func Swap(newBin, self string) error { return swap(newBin, self) }
+
+// RollbackGuide is the page that the way back's messages name.
+const RollbackGuide = rollbackGuide

@@ -80,7 +80,7 @@ type Evidence struct {
 	PausedRuns        []string                  `json:"pausedRuns,omitempty" doc:"The WorkflowRuns that are paused and have not ended, each as <namespace>/<name>. A release leaves them paused, and funcdctl workflow resume runs one again."`
 	DeadLetters       []string                  `json:"deadLetters,omitempty" doc:"The dead letters of every namespace, each as <namespace>/<id>. Nothing delivers them again by itself."`
 	Pending           map[string]map[string]int `json:"pending,omitempty" doc:"For each blob EventSource, as <namespace>/<name>, how many objects of each event the release fires, since the source has not seen them yet."`
-	Orphans           []string                  `json:"orphans,omitempty" doc:"The KV data that no object names: the prefix of each KVStore that does not exist, as <namespace>/<store>/, and of each table that its KVStore no longer declares, as <namespace>/<store>/<table>/. To keep that data, apply its object while the platform is held."`
+	Orphans           []string                  `json:"orphans,omitempty" doc:"The KV data that no object names: the prefix of each KVStore that does not exist, as <namespace>/<store>/, and of each table that its KVStore no longer declares, as <namespace>/<store>/<table>/. To keep the data of a KVStore that does not exist, apply the KVStore while the platform is held. The keys of a table that is not declared are deleted after the release."`
 	SecretOrphans     []string                  `json:"secretOrphans,omitempty" doc:"The Secrets of type Store that do not exist and whose keys funcd still holds, each as <namespace>/<name>."`
 	BucketOrphans     []string                  `json:"bucketOrphans,omitempty" doc:"The Buckets that do not exist and whose objects funcd still holds, each as <namespace>/<name>."`
 	SQLOrphans        []string                  `json:"sqlOrphans,omitempty" doc:"The SQL databases that do not exist and whose directory funcd still holds, each as <namespace>/<name>."`
@@ -107,7 +107,7 @@ type QuarantineEntry struct {
 
 // QuarantineReturn asks for an object's quarantined data back (ADR-0288 Decision 6).
 type QuarantineReturn struct {
-	Kind      v1.Kind          `json:"kind" doc:"The object's kind: KVStore, Bucket, or Function for a Function's local volume."`
+	Kind      v1.Kind          `json:"kind" doc:"The object's kind: KVStore, Bucket, Secret for one of type Store, or Function for a Function's local volume."`
 	Namespace v1.NamespaceName `json:"namespace" doc:"The object's namespace."`
 	Name      v1.ObjectName    `json:"name" doc:"The object's name; for a volume, its Function's."`
 	Volume    v1.ObjectName    `json:"volume,omitempty" doc:"With kind Function, the name of the local volume."`

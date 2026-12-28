@@ -391,12 +391,28 @@ func TestScenarioDowngradeRefused(t *testing.T) {
 	require.Equal(t, fault.Invalid, fault.KindOf(err), "%v", err)
 	require.ErrorContains(t, err, "v0.8.0")
 	require.ErrorContains(t, err, "v0.9.0")
+	require.ErrorContains(t, err, upgrade.RollbackGuide)
 	require.Empty(t, sd.called())
 	entries, err := os.ReadDir(f.targetDir)
 	require.NoError(t, err)
 	require.Empty(t, entries)
 	require.NoFileExists(t, filepath.Join(f.dataDir, safemode.StateFile))
 	f.requireNotSwapped(t, "v0.9.0")
+}
+
+// The messages of an upgrade name a section of the user guide, which the docs site serves at the page's path. A page or a
+// heading that is renamed would leave the operator without the way back.
+func TestRollbackGuideIsASectionOfTheGuide(t *testing.T) {
+	t.Parallel()
+	path, anchor, ok := strings.Cut(strings.TrimPrefix(upgrade.RollbackGuide, "https://funcd.dev/docs/"), "#")
+	require.True(t, ok, upgrade.RollbackGuide)
+	page, err := os.ReadFile(filepath.Join("..", "..", "docs", "guide", filepath.FromSlash(path)+".md"))
+	require.NoError(t, err)
+	var anchors []string
+	for _, h := range regexp.MustCompile(`(?m)^#+ (.+)$`).FindAllStringSubmatch(string(page), -1) {
+		anchors = append(anchors, strings.ReplaceAll(strings.ToLower(h[1]), " ", "-"))
+	}
+	require.Contains(t, anchors, anchor)
 }
 
 // scenario: pre-upgrade-retention-reported — with four complete pins and preUpgrade 3, the fifth reports the two

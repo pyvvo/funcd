@@ -29,7 +29,6 @@ server:
   dataPlaneAddr: 127.0.0.1:8081
 storage:
   mode: file
-  dataDir: /var/lib/funcd/data
 kvstore:
   engine: badger
 runtime:
@@ -78,8 +77,8 @@ flag > FUNCD_* variable > funcdconfig.yaml > default
 first key to a server that stores its Secrets unencrypted, with one restart. funcd serves while it encrypts the stored
 values again.
 
-1. Write a new key of 32 random bytes to a file that only funcd's user can read. Before using it, copy it to where the
-   server's other keys are kept, away from the server.
+1. Write a new key of 32 random bytes to a file that only funcd's user can read. Before using it, copy it to the
+   [escrow set](../disaster-recovery/platform-backup.md#keep-the-keys-that-a-restore-needs), away from the server.
 
    ```sh
    sudo install -m 600 /dev/null /etc/funcd/secrets-2.key
@@ -115,10 +114,18 @@ leaked key asks for besides it.
 When funcd refuses to start because a stored Secret needs another key, its message says which setting to correct. Put the
 previous key back, and the change goes on.
 
+## Back up and restore the server
+
+The [platform backup](../disaster-recovery/platform-backup.md) copies the server's own data to a bucket or a directory,
+encrypted for keys that stay off the server. After a loss, a bad upgrade or repeated crashes,
+[Restore the platform](../disaster-recovery/platform-restore.md) brings the server back.
+
 ## As a service
 
 On Linux, `sudo funcd install` installs funcd as a single systemd service, which manages containerd as its child, and
-`sudo funcd uninstall` removes it again. [Install](../../get-started/install.md) walks through it.
+`sudo funcd uninstall` removes it again. [Install](../../get-started/install.md) walks through it. The service sets
+`FUNCD_DATA_DIR=/var/lib/funcd` and `FUNCD_RUNTIME=containerd`, so `storage.dataDir` and `runtime.mode` of the
+configuration file change nothing for it.
 
 ## Other commands
 
@@ -127,7 +134,7 @@ On Linux, `sudo funcd install` installs funcd as a single systemd service, which
 | `funcd version` | Prints the build identity |
 | `funcd install` | Installs funcd as a single systemd service |
 | `funcd uninstall` | Removes the service that `funcd install` wrote |
-| `funcd restore` | Lists, inspects and restores the platform's backup generations, offline; the restored platform starts held, as [Disaster recovery](../../platform/disaster-recovery.md) explains |
+| `funcd restore` | Lists, inspects and restores the platform's backup generations, offline; the restored platform starts held, as [Restore the platform](../disaster-recovery/platform-restore.md) explains |
 | `funcd bench` | Runs the benchmark and sustainability harness |
 
 The Spec tab lists every command with its flags.

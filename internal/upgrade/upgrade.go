@@ -40,6 +40,9 @@ import (
 // noSnapshotHint ends every error of steps 2 and 4: the operator's explicit way to upgrade without a way back.
 const noSnapshotHint = "or pass --no-snapshot to upgrade without a way back"
 
+// rollbackGuide is the user guide's section on the way back to the old version (Decision 2's runbook).
+const rollbackGuide = "https://funcd.dev/docs/develop/disaster-recovery/platform-restore#roll-back-an-upgrade"
+
 // Options configure Run. Self is the installed binary (os.Executable, symlinks resolved); Unit "" runs no systemctl;
 // Systemctl runs `systemctl <args>` and returns its standard output.
 type Options struct {
@@ -90,7 +93,7 @@ func Run(ctx context.Context, o Options) (Result, error) {
 		o.printf("warning: funcd %s and the installed funcd %s cannot be ordered (no release version): upgrading\n", to, res.From)
 	case c < 0:
 		return res, fault.Invalidf(op, "%s is funcd %s, older than the installed funcd %s: funcd upgrade does not "+
-			"downgrade; roll back with the runbook of examples/restore-runbook.md", o.NewBinary, to, res.From)
+			"downgrade; to go back to an older version, see %s", o.NewBinary, to, res.From, rollbackGuide)
 	}
 	if o.Unit != "" {
 		if err := checkUnit(o); err != nil {
@@ -148,8 +151,8 @@ func Run(ctx context.Context, o Options) (Result, error) {
 	}
 	o.printf("upgraded %s from funcd %s to funcd %s; the old binary is %s.previous\n", o.Self, res.From, to, o.Self)
 	if p := res.Pin; p != nil {
-		o.printf("pre-upgrade generation %s/%d: roll back with `%s.previous restore run %s/%d` (examples/restore-runbook.md)\n",
-			p.Timeline, p.Generation, o.Self, p.Timeline, p.Generation)
+		o.printf("pre-upgrade generation %s/%d: roll back with `%s.previous restore run %s/%d` (%s)\n",
+			p.Timeline, p.Generation, o.Self, p.Timeline, p.Generation, rollbackGuide)
 	}
 	if len(res.PastRetention) > 0 {
 		o.printf("%d complete pre-upgrade generations are past backup.retention.preUpgrade %d; funcd deletes none: "+
