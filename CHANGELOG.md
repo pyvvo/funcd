@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.60.1](https://github.com/pyvvo/funcd/compare/v0.60.0...v0.60.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **blob:** listings of an S3 store or target resume after the right key ([#1663](https://github.com/pyvvo/funcd/issues/1663)) ([46dbb11](https://github.com/pyvvo/funcd/commit/46dbb11f287be2091650ba4b40a431f70ee5587d))
+
 ## [0.60.0](https://github.com/pyvvo/funcd/compare/v0.59.0...v0.60.0) (2026-12-27)
 
 
