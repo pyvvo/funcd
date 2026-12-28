@@ -29,7 +29,6 @@ server:
   dataPlaneAddr: 127.0.0.1:8081
 storage:
   mode: file
-  dataDir: /var/lib/funcd/data
 kvstore:
   engine: badger
 runtime:
@@ -124,7 +123,9 @@ encrypted for keys that stay off the server. After a loss, a bad upgrade or repe
 ## As a service
 
 On Linux, `sudo funcd install` installs funcd as a single systemd service, which manages containerd as its child, and
-`sudo funcd uninstall` removes it again. [Install](../../get-started/install.md) walks through it.
+`sudo funcd uninstall` removes it again. [Install](../../get-started/install.md) walks through it. The service sets
+`FUNCD_DATA_DIR=/var/lib/funcd` and `FUNCD_RUNTIME=containerd`, so `storage.dataDir` and `runtime.mode` of the
+configuration file change nothing for it.
 
 ## Other commands
 

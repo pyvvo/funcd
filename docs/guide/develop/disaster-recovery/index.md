@@ -364,7 +364,7 @@ These local errors stop a command before any server answers:
 
 - `funcdctl dev` derives each Function's S3 key pair from a constant and prints the first one in its banner; a server
   derives its own, so the example's Secret works only under `funcdctl dev`.
-- Its token `funcd-dev-token` is a developer of `default`. An in-place Restore and `hold release` need its admin token,
+- Its token `funcd-dev-token` is a developer of `default`. An in-place Restore needs its admin token,
   `funcd-dev-admin-token`.
 - Everything stays in memory unless [`--persist`](../tools/funcdctl/spec.md#funcdctl-dev) keeps it in `.funcd-dev`
   (or `--persist-to`); delete that folder to start over.

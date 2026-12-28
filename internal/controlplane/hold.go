@@ -389,18 +389,19 @@ func releaseHoldCases() []ErrorCase {
 // returnQuarantinedCases are the answers of a return of quarantined data (ADR-0288 Decision 6).
 func returnQuarantinedCases() []ErrorCase {
 	return slices.Concat([]ErrorCase{unauthorized(), drForbidden("return quarantined data"),
-		problem(fault.Invalid, "The kind is none of KVStore, Bucket and Function.", "Send KVStore, Bucket, or Function "+
-			"with the volume; a SQL database's directory goes back by hand, with funcd stopped."),
+		problem(fault.Invalid, "The kind is none of KVStore, Bucket, Secret and Function.", "Send KVStore, Bucket, "+
+			"Secret, or Function with the volume; the directory of a SQL database or of an add-on object goes back by "+
+			"hand, with funcd stopped."),
 		problem(fault.Invalid, "The kind is Function and the body names no volume, or it names a volume with another kind.",
 			"Name the volume with kind Function only."),
 		problem(fault.NotFound, "The quarantine holds no entry of the object, or none of that since, that is kept or "+
 			"returning; a moving entry, which a failed move leaves, does not return.", "Read the entries under "+
 			"quarantine in funcdctl hold status; a moving entry returns once a later start of funcd has finished its "+
 			"move."),
-		problem(fault.Conflict, "The KVStore, the Bucket or the Function does not exist, or the Function declares no "+
-			"local volume of that name.", "Apply the KVStore or the Bucket again, or the Function with the volume in "+
-			"its spec.volumes, then return its data."),
-		problem(fault.Conflict, "The object holds data: an entry returns only into an empty KVStore, Bucket or volume.",
+		problem(fault.Conflict, "The object does not exist, the Secret is not one of type Store, or the Function declares "+
+			"no local volume of that name.", "Apply the KVStore, the Bucket or the Secret with spec.type: Store again, or "+
+			"the Function with the volume in its spec.volumes, then return its data."),
+		problem(fault.Conflict, "The object holds data: an entry returns only into an empty KVStore, Bucket, Secret or volume.",
 			"Delete what the object holds, if it is not needed, then return its data."),
 		problem(fault.Unavailable, "This funcd server keeps no quarantine of that kind, such as of volumes while "+
 			"volumes are off.", "Check the kind: funcdctl hold status lists the entries of the quarantine."),
