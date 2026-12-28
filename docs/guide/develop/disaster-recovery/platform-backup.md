@@ -15,10 +15,11 @@ funcd encrypts each backup with [age](https://github.com/FiloSottile/age/blob/ma
 keys, its **recipients**. The private key of each one, its **identity**, stays off the server, so funcd cannot read
 the backups that it writes.
 
-The steps need the `age` commands and [funcdctl](../../get-started/install.md#install-funcdctl) on a machine other
-than the server, root access to the server, a bucket that survives the loss of the server, such as one of another
-provider, and the token of an admin: one that [`auth.credentials`](../running-funcd/spec.md#funcdconfigyaml) gives the
-role `admin`. The built-in token is no admin.
+The steps need the `age` commands on a machine other than the server,
+[funcdctl](../../get-started/install.md#install-funcdctl) on that machine and on the server, root access to the
+server, a bucket that survives the loss of the server, such as one of another provider, and the token of an admin: one
+that [`auth.credentials`](../running-funcd/spec.md#funcdconfigyaml) gives the role `admin`. The built-in token is no
+admin.
 
 1. On the other machine, create two identities, and write their public keys to one file:
 
@@ -49,7 +50,7 @@ role `admin`. The built-in token is no admin.
    cannot read its backups. The
    [backup lifecycle guide](https://github.com/pyvvo/funcd/blob/main/examples/backup-lifecycle.md#the-box-credential-backupcredentialsfile)
    shows the policy. A stolen server can still put an object over an existing one. Turn on versioning for the bucket,
-   which then keeps the earlier version for as long as its lifecycle rules say.
+   which then keeps the earlier version for as long as its lifecycle rules say: one day with the rules of that guide.
 
    Then copy `backup-recipients.txt` to `/etc/funcd/`.
 
@@ -82,7 +83,8 @@ role `admin`. The built-in token is no admin.
    sudo systemctl restart funcd
    ```
 
-   Set `FUNCD_TOKEN` to the admin's token, and repeat this command until it shows `lastSuccessTime`:
+   On the server, set `FUNCD_TOKEN` to the admin's token. Repeat this command until `lastSuccessTime` is there for the
+   server's own data, for `blob` and for `kv`:
 
    ```console
    $ funcdctl backup status
@@ -101,10 +103,10 @@ role `admin`. The built-in token is no admin.
        lastSuccessTime: "2026-12-27T22:51:23.646Z"
    ```
 
-   When `lastSuccessTime` does not appear within a minute, the log shows the cause:
+   When one of them does not appear within a minute, the log shows the cause:
 
    ```sh
-   sudo journalctl -u funcd | grep "backup run failed"
+   sudo journalctl -u funcd | grep -E "(backup|mirror) .*failed"
    ```
 
    `rpoRisk` is `true` until a recent backup has been [verified](#verify-the-backups).
@@ -144,8 +146,8 @@ sudo cp -r /etc/funcd/. escrow/config/
 sudo chown -R "$(id -u)" escrow
 ```
 
-When `server.tls.enabled` is `true`, run `sudo cp -r /var/lib/funcd/tls escrow/` before the last command. Also copy
-each file that `funcdconfig.yaml` names outside `/etc/funcd`.
+When `server.tls.enabled` is `true`, run `sudo cp -r /var/lib/funcd/tls escrow/` before the last command. Also keep
+each file that `funcdconfig.yaml` names outside `/etc/funcd`, with its path.
 
 Move the folder off the server, and create it again after each change of the configuration or of a key. Keep the
 earlier files of `secrets/` and `master/`, since older backups need them. A restore finds a key by its
@@ -200,8 +202,9 @@ The target keeps the server's own data under `gen/`, the KV data under `kv/` and
 parts, join them, and decrypt them with an identity:
 
 ```sh
-cat gen/<class>/<number>-<timeline>/metastore/part-* | age -d -i recovery.key > metastore
+cat prod/gen/weekly/0000000001-bbe35c3ef0937cd0/metastore/part-* | age -d -i recovery.key > metastore
 ```
 
-The result is a binary file that holds each object as JSON. `manifest.yaml`, in the folder of the generation, is not
-encrypted. It names the keys that the backup needs, and the size and the checksum of each file.
+The result is a binary file that holds each object as JSON. The Secrets in it stay encrypted with the Secrets key.
+`manifest.yaml`, in the folder of the generation, is not encrypted. It names the keys that the backup needs, and the
+size and the checksum of each file.

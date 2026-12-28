@@ -121,8 +121,9 @@ Press Ctrl-C in the first terminal to stop. The Restore:
 ## Choose what a Backup copies
 
 A [`scope`](spec.md#backupschedulespecscope) takes one of three forms: name lists under `kvStores`, `buckets`,
-`lakes`, `databases`, `secrets` and `volumes` (a Function's local volume, as `<function>/<name>`); `app`, an App's stores and
-volumes; or `resourceGroup`, a resource group's stores, without volumes. funcd resolves it when each Backup starts:
+`lakes`, `databases`, `secrets`, `volumes` (a Function's local volume, as `<function>/<name>`) and `addons` (add-on
+objects, by name); `app`, an App's stores and volumes; or `resourceGroup`, a resource group's stores, without volumes.
+funcd resolves it when each Backup starts:
 
 - A named store that does not exist fails the Backup with `MemberNotFound`.
 - `secrets` takes Secrets of type [`Store`](../services/secrets/index.md#keep-a-value-that-a-function-writes). The copy
@@ -268,13 +269,15 @@ The Restore names it with `kind: Secret`:
 
 ## Bring a namespace back after a host loss
 
-After the operator has [restored the platform](platform-restore.md), each namespace with a BackupSchedule stays held: its Functions refuse calls. Each schedule lists its target and
-records every whole slot copy made after the platform backup as a `Succeeded` Backup; Backups made by hand and exports
-get no record. Until that listing succeeds, the schedule's `TargetSynced` condition is `False` (`PlatformRestored`, or
-`ListFailed`) and it creates no Backup.
+After the operator has [restored the platform](platform-restore.md), each namespace with a BackupSchedule stays held:
+its Functions refuse calls. Each schedule lists its target and records every whole slot copy made after the platform
+backup as a `Succeeded` Backup; Backups made by hand and exports get no record. Until that listing succeeds, the
+schedule's `TargetSynced` condition is `False` (`PlatformRestored`, or `ListFailed`) and it creates no Backup.
 
 An admin then applies an in-place Restore of the newest Backup and, once it has `Succeeded`, runs
-`funcdctl hold release --namespace`. A namespace without a BackupSchedule is not held.
+`funcdctl hold release --namespace`. The platform restore may already have brought back KV data, Secrets of type
+`Store` and files that are newer than that Backup: name only the stores that need it in `members`. A namespace without
+a BackupSchedule is not held.
 
 ## Access
 

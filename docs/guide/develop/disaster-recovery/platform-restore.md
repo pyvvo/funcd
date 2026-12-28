@@ -6,27 +6,31 @@ description: Bring a funcd server back from its backups after a loss, return to 
 ## Usage
 
 `funcd restore` loads a [platform backup](platform-backup.md) into the data directories of a stopped server. The next
-start of funcd is **held**: the API answers and Functions take calls, but no timer, blob source, Sensor, WorkflowRun,
-JobRun, App rollout, backup or clean-up acts until the operator has checked the data and releases the hold
-([how it works](../../platform/disaster-recovery.md#after-a-host-loss)).
+start of funcd is **held**: the API answers, and Functions take calls except in a namespace that has a BackupSchedule,
+but no timer, blob source, Sensor, WorkflowRun, JobRun, App rollout, backup or clean-up acts until the operator has
+checked the data and releases the hold ([how it works](../../platform/disaster-recovery.md#after-a-host-loss)).
 
 These steps bring a lost server back on a new Linux host, with the service that `funcd install` sets up. They need
-root access to that host, funcdctl with an admin's token in `FUNCD_TOKEN`, which the copy of the configuration holds,
-and a folder, `/mnt/recovery` here, with:
+root access to that host, funcdctl, and a folder, `/mnt/recovery` here, with:
 
 - `recovery.key`, an identity that opens the backups. Decrypt it first when a passphrase protects it
 - `restore-credentials`, a key pair that can list and read the backup target, in the same form as the server's
   `backup-credentials`. A target that is a directory needs none: leave `--credentials-file` out
 - `escrow/`, the [escrow set](platform-backup.md#keep-the-keys-that-a-restore-needs)
 
+funcdctl needs the token of an admin in `FUNCD_TOKEN`. The escrow set holds it, under `escrow/config/`, in the file
+that `tokenFile` names.
+
 Keep the old server off. Two servers that back up to one target stop each other's backups.
 
 The service always keeps its data in `/var/lib/funcd`, while the `funcd` commands of this page use the folder that
-`storage.dataDir` names in `funcdconfig.yaml`, the same one by default. Remove that key from the file when it names
-another folder, or a restore loads the data where the service does not look.
+`storage.dataDir` names in `funcdconfig.yaml`, the same one by default. When that key names another folder, a restore
+loads the data where the service does not look.
 
-1. [Install funcd](../../get-started/install.md#install-the-funcd-server). Its latest version restores the backups of
-   every earlier one. `funcd install` also starts it, so stop it:
+1. [Install funcd](../../get-started/install.md#install-the-funcd-server), at the version that wrote the backups: the
+   column `FUNCD` of step 4 shows it, and `git checkout <version>` selects it in the clone. A newer version restores
+   them too, unless a release in between has changed how funcd stores an object. `funcd install` also starts funcd, so
+   stop it:
 
    ```sh
    sudo systemctl stop funcd
@@ -39,7 +43,9 @@ another folder, or a restore loads the data where the service does not look.
    sudo cp -r /mnt/recovery/escrow/config/. /etc/funcd/
    ```
 
-   When the escrow set has a `tls` folder, also run `sudo cp -r /mnt/recovery/escrow/tls /var/lib/funcd/`.
+   Remove `storage.dataDir` from `funcdconfig.yaml` when it names another folder than `/var/lib/funcd`. Put back each
+   file that the configuration names outside `/etc/funcd` too. When the escrow set has a `tls` folder, also run
+   `sudo cp -r /mnt/recovery/escrow/tls /var/lib/funcd/`.
 
 3. Move the data of that first start aside, since a restore loads only into empty directories. funcd creates these
    folders within a few seconds of its start; leave out one that does not exist:
@@ -72,8 +78,9 @@ another folder, or a restore loads the data where the service does not look.
 
    `CLASS` names the expiry rule that applies to a generation, or says that it was verified or written before an
    upgrade. `EPOCH` counts the full copies of the files. A KV point such as `1/1` is a full copy, `1/0`, with the
-   changes up to its time. funcd writes a point only after a change, so the newest one can be older than the newest
-   generation with nothing missing.
+   changes up to its time, and it is `restorable` when the target still holds all of them. Between two full copies,
+   funcd writes a point only after a change, so the newest one can be older than the newest generation with nothing
+   missing.
 
 5. Load the newest generation, then the KV data and the files of the Buckets:
 
@@ -101,8 +108,9 @@ another folder, or a restore loads the data where the service does not look.
    funcdctl hold status
    ```
 
-   The answer must show `held: true`. With `held: false`, funcd has started on another folder than the restored one:
-   stop it at once, before it backs up an empty server, and check `storage.dataDir`.
+   The answer must show `held: true`. With `held: false`, funcd has started on another folder than the restored one.
+   Stop it at once, correct `storage.dataDir`, and go on from step 3. It may already have written empty copies: list
+   the backups again, and in step 5 name the KV point and the blob generation from before that start.
    [Check a held server](#check-a-held-server) explains the rest of the answer.
 
 7. Release the hold:
@@ -112,15 +120,19 @@ another folder, or a restore loads the data where the service does not look.
    released
    ```
 
-   The platform backup runs again within `backup.retryInterval`, 5 minutes by default.
+   The backups go on after the release: the KV data within 30 seconds, the server's own data and the files within an
+   hour, with the default settings. Check it then: `funcdctl backup status` must show a `lastSuccessTime` later than
+   the release for all three, and no `lastFailure`.
 
-8. Remove `/mnt/recovery` from the server, so that no identity stays on it, and `/var/lib/funcd-before`.
+8. Take `/mnt/recovery` off the server, so that no identity stays on it: unmount it when it is a disk, and delete it
+   only when it is a copy. Then delete `/var/lib/funcd-before`. Do the same after the other tasks of this page.
 
 A namespace that has a BackupSchedule stays held after this release. Its Functions answer 503, with `Retry-After: 30`,
 the S3 gateway refuses writes to its Buckets, and its Sites keep serving their files. An admin
-[brings its data back](index.md#bring-a-namespace-back-after-a-host-loss) from its own Backups, then runs
+[brings its missing data back](index.md#bring-a-namespace-back-after-a-host-loss) from its own Backups, then runs
 `funcdctl hold release --namespace <namespace>`. SQL databases, volumes and the storage of add-on objects come back
-only in this way, since no platform backup holds them.
+only in this way, since no platform backup holds them. The KV data and the files of step 5 can be newer than the
+newest Backup, and a Restore in place replaces what it names: name only the stores that need it.
 
 ## Choose the point to restore
 
@@ -145,10 +157,13 @@ not finish. An `abandoned` one was written after the point that a later restore 
 `verified` and `pre-upgrade` skip it. A `newer` one was written by a newer minor version of funcd, and this one
 refuses to restore it.
 
-**A restore can stop the backups.** When the target holds generations that were written after an earlier restore, and
-this restore goes back to a point before them, funcd takes them for those of another server and writes none of its
-own. `funcdctl backup status` then shows `is another writer's` under `lastFailure`. Set another `prefix` in
-`backup.target` and restart funcd. The backups under the old prefix stay there.
+**A second restore can stop the backups.** This happens when it goes back to a point from before an earlier restore,
+such as the same point again, and funcd has written backups since that earlier restore. funcd then takes those for the
+backups of another server, and writes none of its own: `funcdctl backup status` shows `is another writer's` under
+`lastFailure`. The backups need a new place: another `prefix` in `backup.target`, or another directory. Name it in the
+policies of both key pairs, in the expiry rules and in the command that verifies the backups, then in
+`funcdconfig.yaml`, and restart funcd. The old backups stay where they are. Copy the configuration to the escrow set
+again.
 
 `funcd restore inspect` shows the content of a generation without restoring it: its objects per kind, the keys that it
 needs, and the WorkflowRuns that had not ended. With `--diff`, it lists the objects that were added, removed or
@@ -160,9 +175,9 @@ sudo funcd restore inspect latest --diff bbe35c3ef0937cd0/1 --credentials-file /
 
 The KV data and the files have points of their own. With the flags of step 5 of [Usage](#usage),
 `funcd restore kv 1/0` and `funcd restore blob 1` load the points `1/0` and `1` of the list. Without a point, each
-command loads the newest one. For an older generation, name the KV point and the blob generation whose `AT` is closest
-to it. All these commands read `backup.target`, or `kvstore.backup.target` for the KV data when it is set, and
-`--from` names another target.
+command loads the newest one. For an older generation, name the newest KV point and the newest blob generation that
+are not later than its `AT`. All these commands read `backup.target`, or `kvstore.backup.target` for the KV data when
+it is set, and `--from` names another target.
 
 When `blob.target` keeps the files in a bucket, the list shows no blob generation, since the versions of the bucket
 are the backup. With funcd stopped, set every file back to its version at a time within
@@ -182,14 +197,16 @@ fingerprint that is missing.
   `secrets.encryptionKeyFile` or as `secrets.previous.encryptionKeyFile`. To restore a backup from before a change of
   the key, name its key as the previous one: after the release, funcd encrypts the values again with the current one.
   A backup that shows two keys was written during a change. Name the first as the current key and the second as the
-  previous one. When the list shows `-` or `none`, the values were not encrypted: set `secrets.previous.none: true` to
-  encrypt them with the current key.
+  previous one. When the list shows `-` or `none`, the values were not encrypted. A server that sets
+  `secrets.encryptionKeyFile` then needs `secrets.previous.none: true`, and encrypts them after the release. A server
+  without a key needs neither setting.
 - **The master secret.** funcd finds it in the folder that `--escrow` names, and puts it back in place. When
   `s3gateway.masterSecretFile` is set, put the file back at that path instead. When the master secret is lost,
   `--new-master-secret` restores without it, and prints each S3 key pair and Lake token that changes.
 
-An interrupted restore leaves a partial load, and funcd refuses to start on it. Empty the directories again, then run
-the same command.
+An interrupted restore leaves a partial load, and funcd refuses to start on it. Empty only the directories that the
+interrupted command loads, then run it again: `store`, `workflow` and `eventstore` for `restore run`, `kv` for
+`restore kv`, and `blob` for `restore blob`.
 
 ## Check a held server
 
@@ -197,7 +214,7 @@ the same command.
 
 | Part of the status | What it means |
 | --- | --- |
-| `report.counts` and `counts` | The number of objects of each kind that the restore loaded, and now. They differ only by what funcd has added since, such as the Backups that a BackupSchedule finds on its target. |
+| `report.counts` and `counts` | The number of objects of each kind that the restore loaded, and now. They differ only by what funcd has added or removed since, such as the records of Backups. |
 | `functionsNotReady` | Functions that cannot serve yet. One whose image its registry has lost stays in this list until the image is pushed again. |
 | `pausedRuns` | WorkflowRuns that are paused and have not ended. `report.pausedByRestore` names those that the restore paused. After the release, [`funcdctl workflow resume`](../tools/funcdctl/spec.md#funcdctl-workflow-resume) continues one from its recorded progress, and `funcdctl workflow cancel` ends it. |
 | `report.cancelledByRestore` | JobRuns that had not ended. They are `Cancelled` with the reason `Restored`, since a backup cannot tell whether they went on. Start a new run where the work is still needed. |
@@ -212,13 +229,14 @@ To mark the files of a blob EventSource as seen instead of sending their events,
 funcdctl hold release --advance team/uploads
 ```
 
-Data that no object names appears when it is newer than the restored generation. To keep it in place, apply its object
-before the release, or the Function or the App that declares it. funcd moves the rest into the
+Data without an object is newer than the restored generation. To keep it in place, apply its object before the
+release. When a Function or an App declares the object, apply that Function or App instead. An App creates its objects
+only after the release, so their data stays in this list until then. funcd moves the rest into the
 [quarantine](#bring-back-data-from-the-quarantine). Two sorts of data behave otherwise:
 
 - **A table that its KVStore does not declare**, which `orphans` shows as `<namespace>/<store>/<table>/`. funcd
-  deletes its keys after the release, with no quarantine, and refuses to add the table before. To keep them, restore a
-  generation from after the table was added.
+  deletes its keys after the release, with no quarantine, and refuses to add the table before the release. To keep
+  them, restore a generation from after the table was added.
 - **A volume.** A Function that is applied again does not get its old volume back. After the release, a volume with
   `deletion: delete` goes to the quarantine. One with `retain` stays in place, and a Function binds it with
   [`ref`](../workloads/function/spec.md#functionspecvolumes).
@@ -230,8 +248,8 @@ it after `storage.quarantineRetention`, 168 hours by default. An add-on object t
 `deletion: retain`, its default, also leaves its storage there. `funcdctl hold status` lists each entry under
 `quarantine`, with the time `until` which funcd keeps it.
 
-Apply the object again, or the Function or the App that declares it, then return its data. The object must exist and
-hold no data:
+Apply the object again, then return its data. When a Function or an App declares the object, apply that Function or
+App instead. The object must exist and hold no data:
 
 ```console
 $ funcdctl quarantine return secret default/demo-token
@@ -281,9 +299,9 @@ also holds. Below, that point is `289855a02454fb6f/4`. The point `pre-upgrade` c
 upgrade with `--no-snapshot` writes no generation, so it cannot be rolled back.
 
 A rollback loses every write to the API since that generation. It leaves the KV data and the files of the Buckets as
-they are, but funcd deletes the keys of a [table that the restored KVStore does not declare](#check-a-held-server). A
-release that changes the format of these data says how to roll it back. The steps need the folder `/mnt/recovery` of
-[Usage](#usage).
+they are, but funcd deletes the keys of a [table that the restored KVStore does not declare](#check-a-held-server).
+When those keys matter, copy `/var/lib/funcd/kv` aside while funcd is stopped. A release that changes the format of
+these data says how to roll it back. The steps need the folder `/mnt/recovery` of [Usage](#usage).
 
 1. Stop funcd, and move these three directories aside. Leave `kv` and `blob` in place:
 
@@ -312,7 +330,8 @@ release that changes the format of these data says how to roll it back. The step
    sudo systemctl start funcd
    ```
 
-   It is held again. [Check it](#check-a-held-server), then release the hold:
+   `funcdctl hold status` must show `held: true`, as in step 6 of [Usage](#usage).
+   [Check the server](#check-a-held-server), then release the hold:
 
    ```sh
    funcdctl hold release
@@ -366,9 +385,9 @@ Rehearse the steps of [Usage](#usage) on a spare host before a loss makes them n
 take:
 
 1. Before the first start on the restored data, change `funcdconfig.yaml` on that host. When `blob.target` is set,
-   name a copy of the bucket there, since the rehearsal would otherwise change the files of the live server. Then add
-   the settings below. On a server that runs Functions in containers, the restored ones then reach nothing outside the
-   host, so none of them sends an email or charges a card twice:
+   name a copy of the bucket there, with versioning on, since the rehearsal would otherwise change the files of the
+   live server. Then add the settings below. On a server that runs Functions in containers, the restored ones then
+   reach nothing outside the host, so none of them sends an email or charges a card twice:
 
    ```yaml
    server:
@@ -380,17 +399,18 @@ take:
    ```
 
    `internalAllow` names the address of the S3 gateway, for Functions that use a Bucket. Leave it out when none does.
-   Leave `dnsForwarderPort` out in any case, since it would let through what the EgressPolicies allow.
+   Remove `dnsForwarderPort` when the file has it, since it would let through what the EgressPolicies allow.
 2. The restore has compared each file with its checksum, and opened each Secret with the configured keys. Compare the
    `counts` of `funcdctl hold status` with those of the live server, read an object of each kind, and call a Function
    of a namespace that is not held. The time from the first command to the first answer is the recovery time to plan
    with.
 3. Never release the hold. A released copy backs up to the target of the live server, which stops the backups of both.
-4. Remove funcd and its data from the host afterwards, since they hold a copy of every Secret:
+4. Remove funcd and its data from the host afterwards, since they hold a copy of every Secret. Take `/mnt/recovery`
+   off the host as in step 8 of [Usage](#usage), and delete the copy of the bucket:
 
    ```sh
    sudo funcd uninstall
-   sudo rm -rf /var/lib/funcd /var/lib/funcd-before /etc/funcd /mnt/recovery
+   sudo rm -rf /var/lib/funcd /var/lib/funcd-before /etc/funcd
    ```
 
 ## CLI errors
@@ -403,4 +423,5 @@ take:
 | `it holds Secret values under the secrets key <fingerprint>` or `it holds Secret values in plaintext` | [Configure that key](#give-a-backup-its-keys). The first message names the escrow file that holds it. |
 | `needs master secret <fingerprint>` | Give the folder of the escrow set with `--escrow`, or the file that `s3gateway.masterSecretFile` names. Without the master secret, add `--new-master-secret`. |
 | `was written by funcd <version>, newer than this funcd` | Install that version or a newer one. |
-| `restore <command>, begun <time>, was interrupted` | Empty the directories that the command loads, and run it again. |
+| `store.decode: unmarshal <kind>` | This version cannot read an object of the older one that wrote the backup. Install that older version. |
+| `restore <command>, begun <time>, was interrupted` | [Empty the directories](#give-a-backup-its-keys) that the command loads, and run it again. |
