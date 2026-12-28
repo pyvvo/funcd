@@ -205,6 +205,6 @@ parts, join them, and decrypt them with an identity:
 cat prod/gen/weekly/0000000001-bbe35c3ef0937cd0/metastore/part-* | age -d -i recovery.key > metastore
 ```
 
-The result is a binary file that holds each object as JSON. The Secrets in it stay encrypted with the Secrets key.
-`manifest.yaml`, in the folder of the generation, is not encrypted. It names the keys that the backup needs, and the
-size and the checksum of each file.
+The result is a binary file that holds each object as JSON. With a Secrets key, the Secrets in it stay encrypted.
+Without one, their values are readable. `manifest.yaml`, in the folder of the generation, is not encrypted. It names
+the keys that the backup needs, and the size and the checksum of each file.

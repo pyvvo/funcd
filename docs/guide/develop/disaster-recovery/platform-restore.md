@@ -109,8 +109,9 @@ loads the data where the service does not look.
    ```
 
    The answer must show `held: true`. With `held: false`, funcd has started on another folder than the restored one.
-   Stop it at once, correct `storage.dataDir`, and go on from step 3. It may already have written empty copies: list
-   the backups again, and in step 5 name the KV point and the blob generation from before that start.
+   Stop it at once and correct `storage.dataDir`. Then go on from step 3 with a new folder, and move `kv` and `blob`
+   there too when they hold anything. This start may already have written empty copies to the target: list the backups
+   again, and in step 5 name the KV point and the blob generation from before that start.
    [Check a held server](#check-a-held-server) explains the rest of the answer.
 
 7. Release the hold:
@@ -122,7 +123,7 @@ loads the data where the service does not look.
 
    The backups go on after the release: the KV data within 30 seconds, the server's own data and the files within an
    hour, with the default settings. Check it then: `funcdctl backup status` must show a `lastSuccessTime` later than
-   the release for all three, and no `lastFailure`.
+   the release for each of them that the server backs up, and no `lastFailure`.
 
 8. Take `/mnt/recovery` off the server, so that no identity stays on it: unmount it when it is a disk, and delete it
    only when it is a copy. Then delete `/var/lib/funcd-before`. Do the same after the other tasks of this page.
@@ -175,9 +176,10 @@ sudo funcd restore inspect latest --diff bbe35c3ef0937cd0/1 --credentials-file /
 
 The KV data and the files have points of their own. With the flags of step 5 of [Usage](#usage),
 `funcd restore kv 1/0` and `funcd restore blob 1` load the points `1/0` and `1` of the list. Without a point, each
-command loads the newest one. For an older generation, name the newest KV point and the newest blob generation that
-are not later than its `AT`. All these commands read `backup.target`, or `kvstore.backup.target` for the KV data when
-it is set, and `--from` names another target.
+command loads the newest one. For an older generation, name the KV point and the blob generation whose `AT` is closest
+to it. When the restore has to leave out a bad change, name the newest ones from before that change instead. All these
+commands read `backup.target`, or `kvstore.backup.target` for the KV data when it is set, and `--from` names another
+target.
 
 When `blob.target` keeps the files in a bucket, the list shows no blob generation, since the versions of the bucket
 are the backup. With funcd stopped, set every file back to its version at a time within
@@ -415,7 +417,7 @@ take:
 
 ## CLI errors
 
-`funcd restore` stops before it writes anything with these errors, and the last one stops a start of funcd:
+`funcd restore` stops with these errors and leaves nothing behind. The last one stops a start of funcd:
 
 | Error | Action |
 | --- | --- |
