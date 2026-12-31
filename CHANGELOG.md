@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.60.2](https://github.com/pyvvo/funcd/compare/v0.60.1...v0.60.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **function:** a call asks the runtime only about its own Function's workers ([#1666](https://github.com/pyvvo/funcd/issues/1666)) ([6934149](https://github.com/pyvvo/funcd/commit/6934149a5ea3e2a346aa73d1a1984c730d242fdb))
+* **loopfs:** the volume image and a Lake's scratch keep direct I/O on a disk with 4096-byte sectors ([#1667](https://github.com/pyvvo/funcd/issues/1667)) ([35adafa](https://github.com/pyvvo/funcd/commit/35adafa208065ce3e6e6079b859fbcd5530bb455))
+
 ## [0.60.1](https://github.com/pyvvo/funcd/compare/v0.60.0...v0.60.1) (2026-12-28)
 
 
