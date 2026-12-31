@@ -400,7 +400,9 @@ take:
          - 10.63.0.1:9000
    ```
 
-   `internalAllow` names the address of the S3 gateway, for Functions that use a Bucket. Leave it out when none does.
+   `internalAllow` names the address of the S3 gateway, for Lakes and for Functions that use an S3 client. Leave it out
+   when the server has neither. For each Lake that a Function queries, add an entry with the same IP address and the
+   port in the Lake's `status.proxyPort`, since no EgressPolicy applies during the rehearsal.
    Remove `dnsForwarderPort` when the file has it, since it would let through what the EgressPolicies allow.
 2. The restore has compared each file with its checksum, and opened each Secret with the configured keys. Compare the
    `counts` of `funcdctl hold status` with those of the live server, read an object of each kind, and call a Function

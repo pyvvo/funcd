@@ -92,6 +92,10 @@ permit(principal, action == Action::"lake::query", resource)
 A denied session's first request gets 403 and never reaches the engine; in the example's handler, it raises
 `IO Error: Failed to send message: Forbidden`.
 
+On a server with egress control, the Lake's engine needs the address of the S3 gateway in the configuration, and a
+Function that queries the Lake needs an EgressPolicy, as
+[Networking](../../security-and-networking/networking/index.md#access) says.
+
 The Lake's engine acts as the Lake: it reads the prefixes that the Lake binds, and writes only the one that it owns.
 funcd reads the Lake's Secrets as the Lake, so a Policy that forbids that read holds the Lake in `Pending` with
 `BindingResolveFailed`.
@@ -138,7 +142,7 @@ cause among it.
 | Phase or condition | Reason | Meaning |
 | --- | --- | --- |
 | Lake `Ready` | | The engine answers the readiness check. |
-| Lake `Pending` | `EngineNotReady` | The engine starts, does not answer the readiness check, or is being replaced. On a platform, funcd starts an engine that stops as it starts again every `lake.enginePollInterval`, 2 seconds by default. Only funcd's log names the cause, such as a `DUCKDB_` key that the engine refuses, `<key> is not an engine setting a Lake may set`, or a missing `QUACK_TOKEN`. |
+| Lake `Pending` | `EngineNotReady` | The engine starts, does not answer the readiness check, or is being replaced. On a platform, funcd starts an engine that stops as it starts again every `lake.enginePollInterval`, 2 seconds by default. Only funcd's log names the cause, such as a `DUCKDB_` key that the engine refuses, `<key> is not an engine setting a Lake may set`, or a missing `QUACK_TOKEN`. With [egress control](../../security-and-networking/networking/index.md#access) on, the engine also stops while `server.network.internalAllow` lacks the S3 gateway, and writes `Connection was closed before we received a valid response from endpoint URL`. |
 | Lake `Pending` | `BucketNotFound` | A Bucket or a prefix that the Lake binds or names in `spec.location` does not exist. |
 | Lake `Pending` | `PrefixNotOwned` | The prefix of `spec.location` has no owner, or another owner than the Lake. |
 | Lake `Pending` | `StoreNotOwned` | A Bucket or a ConfigMap that the Lake declares by `name` exists, and is not the Lake's. |
