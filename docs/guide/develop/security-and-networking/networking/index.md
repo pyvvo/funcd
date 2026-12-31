@@ -190,7 +190,7 @@ port 443 at `1.1.1.1`, which a URL can name without a lookup; `https://1.0.0.1` 
   `outside the caller's namespace`. Any other way to it, such as a node address at that port, is refused whatever an
   EgressPolicy allows.
 - **A workload's calls to the S3 gateway and to a Lake.** With egress control on, neither is open by itself. The values
-  below hold while `runtime.containerd.bridgeAddress` is the default, `10.63.0.1`:
+  below hold while funcd's bridge address is `10.63.0.1`, its default:
   - The S3 gateway: list the IP address and the port of the URL that workers get, which the
     [reference](../../running-funcd/spec.md#funcdconfigyaml) of `s3gateway.endpoint` explains, in
     `server.network.internalAllow`. With `s3gateway.listenAddr: 0.0.0.0:9000` and no `s3gateway.endpoint`, that is
