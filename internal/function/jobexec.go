@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strings"
 	"time"
 
@@ -156,11 +155,11 @@ func (j *JobRunReconciler) nameFree(ctx context.Context, run *v1.JobRun) error {
 	tick := time.NewTicker(runPoll)
 	defer tick.Stop()
 	for {
-		all, err := j.r.runtime.List(ctx, run.Namespace)
+		insts, err := runtime.ListOwner(ctx, j.r.runtime, run.Namespace, v1.KindJobRun, run.Name)
 		if err != nil {
-			return fault.Wrapf(err, fault.KindOf(err), op, "list the workers of %q", run.Namespace)
+			return fault.Wrapf(err, fault.KindOf(err), op, "list the workers of %q", run.Name)
 		}
-		if !slices.ContainsFunc(all, func(in runtime.Instance) bool { return in.OwnerKind == v1.KindJobRun && in.Name == run.Name }) {
+		if len(insts) == 0 {
 			return nil
 		}
 		if !time.Now().Before(by) {

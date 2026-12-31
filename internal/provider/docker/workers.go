@@ -149,6 +149,7 @@ var (
 	_ containerrt.OutputCapturer = (*workers)(nil)
 	_ containerrt.StopGracer     = (*workers)(nil)
 	_ containerrt.LimitEnforcer  = (*workers)(nil)
+	_ containerrt.OwnerLister    = (*workers)(nil)
 )
 
 // NewWorkers runs the Function and Job workers of funcdctl dev's session key on eng (ADR-0346 Decision 4), nerdctl's
@@ -876,10 +877,20 @@ func (w *workers) exec(ctx context.Context, h Helper, argv ...string) ([]byte, e
 
 // List refreshes and returns the instances of ns.
 func (w *workers) List(ctx context.Context, ns v1.NamespaceName) ([]containerrt.Instance, error) {
+	return w.observe(ctx, func(s containerrt.WorkerSpec) bool { return s.Namespace == ns })
+}
+
+// ListOwner refreshes and returns the owner's own instances only.
+func (w *workers) ListOwner(ctx context.Context, ns v1.NamespaceName, kind v1.Kind, name v1.ObjectName) ([]containerrt.Instance, error) {
+	return w.observe(ctx, func(s containerrt.WorkerSpec) bool { return s.Namespace == ns && s.OwnerKind == kind && s.Name == name })
+}
+
+// observe refreshes and returns the instances that match selects, with one inspect of the engine per running one.
+func (w *workers) observe(ctx context.Context, match func(containerrt.WorkerSpec) bool) ([]containerrt.Instance, error) {
 	w.mu.Lock()
 	var ids []containerrt.InstanceID
 	for id, inst := range w.instances {
-		if inst.spec.Namespace == ns {
+		if match(inst.spec) {
 			ids = append(ids, id)
 		}
 	}

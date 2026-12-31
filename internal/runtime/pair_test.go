@@ -91,6 +91,43 @@ func TestPairFindsAnInstanceItDidNotRecord(t *testing.T) {
 	require.NoError(t, p.Remove(ctx, "default/nope/r0"))
 }
 
+// ownerLister is a driver that finds one owner's workers itself and refuses a List of the whole namespace.
+type ownerLister struct{ runtime.Runtime }
+
+func (ownerLister) List(context.Context, v1.NamespaceName) ([]runtime.Instance, error) {
+	return nil, fault.Internalf("test.List", "listed the whole namespace")
+}
+
+func (o ownerLister) ListOwner(ctx context.Context, ns v1.NamespaceName, kind v1.Kind, name v1.ObjectName) ([]runtime.Instance, error) {
+	return runtime.ListOwner(ctx, o.Runtime, ns, kind, name)
+}
+
+// Pair finds one owner's workers on both drivers, each by its own lookup.
+func TestPairListsOneOwnerOnBothDrivers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	p := runtime.Pair(ownerLister{process.New(nil)}, ownerLister{process.New(nil)})
+	t.Cleanup(func() { _ = p.Close() })
+	image := sleeper("called", "registry.example.com/deno@sha256:aa")
+	image.Revision = "called-2"
+	var want []runtime.InstanceID
+	for _, spec := range []runtime.WorkerSpec{sleeper("called", ""), image} {
+		inst, err := p.Create(ctx, spec)
+		require.NoError(t, err)
+		want = append(want, inst.ID)
+	}
+	_, err := p.Create(ctx, sleeper("idle", ""))
+	require.NoError(t, err)
+
+	insts, err := runtime.ListOwner(ctx, p, "default", v1.KindFunction, "called")
+	require.NoError(t, err)
+	var got []runtime.InstanceID
+	for _, in := range insts {
+		got = append(got, in.ID)
+	}
+	require.ElementsMatch(t, want, got)
+}
+
 // capRuntime is a process driver with the optional capabilities a test sets, recording what reaches them.
 type capRuntime struct {
 	runtime.Runtime

@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"math"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -224,6 +225,24 @@ func (w *LimitWarner) Warn(ctx context.Context, logger *slog.Logger, rt Runtime,
 		logger.WarnContext(ctx, "the runtime does not enforce these CPU and memory limits", "owner", owner,
 			"cpus", l.CPUs, "memoryBytes", l.MemoryBytes)
 	}
+}
+
+// OwnerLister is a Runtime that lists the instances of one owner without observing the namespace's others. A driver that
+// asks a container engine about each instance it lists implements it: funcd looks a Function's workers up on every call.
+type OwnerLister interface {
+	ListOwner(ctx context.Context, ns v1alpha1.NamespaceName, kind v1alpha1.Kind, name v1alpha1.ObjectName) ([]Instance, error)
+}
+
+// ListOwner returns the instances in ns that rt runs for the owner of that kind and name (ADR-0152).
+func ListOwner(ctx context.Context, rt Runtime, ns v1alpha1.NamespaceName, kind v1alpha1.Kind, name v1alpha1.ObjectName) ([]Instance, error) {
+	if l, ok := rt.(OwnerLister); ok {
+		return l.ListOwner(ctx, ns, kind, name)
+	}
+	all, err := rt.List(ctx, ns)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(all, func(in Instance) bool { return in.OwnerKind != kind || in.Name != name }), nil
 }
 
 // StopGracer is a Runtime that reports its SIGTERM-to-SIGKILL grace, which Run's Shutdown bound counts (ADR-0277).

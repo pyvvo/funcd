@@ -394,17 +394,11 @@ func (r *engineRuntime) workerSpec(spec ProviderSpec, replica int) containerrt.W
 // namespace), the same lookup pattern the Function reconciler uses (internal/function); a Function's worker of the
 // same name is never one of them (ADR-0152).
 func (r *engineRuntime) namedInstances(ctx context.Context, ref ProviderRef) ([]containerrt.Instance, error) {
-	all, err := r.rt.List(ctx, ref.Namespace)
+	insts, err := containerrt.ListOwner(ctx, r.rt, ref.Namespace, r.ownerKind, ref.Name)
 	if err != nil {
 		return nil, fault.Wrapf(err, fault.KindOf(err), "provider.instances", "list engine workers")
 	}
-	out := make([]containerrt.Instance, 0, len(all))
-	for _, in := range all {
-		if in.OwnerKind == r.ownerKind && in.Name == ref.Name {
-			out = append(out, in)
-		}
-	}
-	return out, nil
+	return insts, nil
 }
 
 // programRoute programs the gateway with the provider's ingress route, upstream

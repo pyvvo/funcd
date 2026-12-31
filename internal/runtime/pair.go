@@ -85,6 +85,7 @@ var (
 	_ LogCapturer    = (*pair)(nil)
 	_ StopGracer     = (*pair)(nil)
 	_ LimitEnforcer  = (*pair)(nil)
+	_ OwnerLister    = (*pair)(nil)
 )
 
 func (p *pair) Create(ctx context.Context, spec WorkerSpec) (Instance, error) {
@@ -171,6 +172,19 @@ func (p *pair) List(ctx context.Context, ns v1alpha1.NamespaceName) ([]Instance,
 		return nil, err
 	}
 	imgs, err := p.images.List(ctx, ns)
+	if err != nil {
+		return nil, err
+	}
+	return append(procs, imgs...), nil
+}
+
+// ListOwner lists one owner's instances of both drivers.
+func (p *pair) ListOwner(ctx context.Context, ns v1alpha1.NamespaceName, kind v1alpha1.Kind, name v1alpha1.ObjectName) ([]Instance, error) {
+	procs, err := ListOwner(ctx, p.process, ns, kind, name)
+	if err != nil {
+		return nil, err
+	}
+	imgs, err := ListOwner(ctx, p.images, ns, kind, name)
 	if err != nil {
 		return nil, err
 	}

@@ -197,6 +197,31 @@ func TestConverge_provider_deploys(t *testing.T) {
 	require.Equal(t, "tok", spec.Env["QUACK_TOKEN"], "the caller-assembled env is passed verbatim")
 }
 
+// ownerLister is a runtime that finds one owner's workers itself, as the container drivers do, and refuses a List of the
+// whole namespace.
+type ownerLister struct{ *fakeRuntime }
+
+func (ownerLister) List(context.Context, v1.NamespaceName) ([]containerrt.Instance, error) {
+	return nil, fault.Internalf("test.List", "an engine's pass listed the whole namespace")
+}
+
+func (o ownerLister) ListOwner(ctx context.Context, ns v1.NamespaceName, kind v1.Kind, name v1.ObjectName) ([]containerrt.Instance, error) {
+	return containerrt.ListOwner(ctx, struct{ containerrt.Runtime }{o.fakeRuntime}, ns, kind, name)
+}
+
+// An engine's pass asks the runtime about its own workers only, as a Function's call does.
+func TestConvergeAsksOnlyAboutItsOwnEngine(t *testing.T) {
+	host, port, closeFn := engineServer(t, 200)
+	defer closeFn()
+	pr, err := provider.NewRuntime(provider.Deps{Runtime: ownerLister{newFakeRuntime(host, port)}, OwnerKind: v1.KindLake})
+	require.NoError(t, err)
+	for range 2 {
+		st, err := pr.Converge(context.Background(), specFor(host, port, nil))
+		require.NoError(t, err)
+		require.True(t, st.Ready)
+	}
+}
+
 // scenario: provider-ready-on-http-probe — Ready ONLY once the engine answers ExpectStatus; a 503 ⇒
 // not Ready (and no route).
 func TestConverge_ready_on_http_probe(t *testing.T) {

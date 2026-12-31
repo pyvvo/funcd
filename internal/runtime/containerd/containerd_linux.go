@@ -781,7 +781,10 @@ func (d *driver) Stop(ctx context.Context, id runtime.InstanceID) error {
 	return d.stop(ctx, id, d.StopGrace())
 }
 
-var _ runtime.LimitEnforcer = (*driver)(nil)
+var (
+	_ runtime.LimitEnforcer = (*driver)(nil)
+	_ runtime.OwnerLister   = (*driver)(nil)
+)
 
 // EnforcesLimits reports that a worker's cgroup carries its WorkerSpec.Limits (ADR-0291 Decision 1).
 func (d *driver) EnforcesLimits() bool { return true }
@@ -1077,11 +1080,22 @@ func (d *driver) Exec(ctx context.Context, id runtime.InstanceID, cmd []string) 
 }
 
 func (d *driver) List(ctx context.Context, ns v1alpha1.NamespaceName) ([]runtime.Instance, error) {
+	return d.observe(ctx, func(sb *worker) bool { return sb.namespace == ns }), nil
+}
+
+// ListOwner asks containerd about the owner's own workers only.
+func (d *driver) ListOwner(ctx context.Context, ns v1alpha1.NamespaceName, kind v1alpha1.Kind, name v1alpha1.ObjectName) ([]runtime.Instance, error) {
+	return d.observe(ctx, func(sb *worker) bool { return sb.namespace == ns && sb.ownerKind == kind && sb.name == name }), nil
+}
+
+// observe returns the workers that match selects, each with what containerd says of it now, which takes three requests
+// per worker.
+func (d *driver) observe(ctx context.Context, match func(*worker) bool) []runtime.Instance {
 	d.mu.Lock()
 	sbs := make([]*worker, 0, len(d.instances))
 	ids := make([]runtime.InstanceID, 0, len(d.instances))
 	for id, sb := range d.instances {
-		if sb.namespace == ns {
+		if match(sb) {
 			sbs = append(sbs, sb)
 			ids = append(ids, id)
 		}
@@ -1110,7 +1124,7 @@ func (d *driver) List(ctx context.Context, ns v1alpha1.NamespaceName) ([]runtime
 		inst.Report = report(sb)
 		out = append(out, inst)
 	}
-	return out, nil
+	return out
 }
 
 // Close stops every worker Stop has not released, with Stop's grace and all at once so shutdown takes one grace however
