@@ -32,6 +32,7 @@ func TestLoopfsAsRoot(t *testing.T) {
 	require.NoError(t, loopfs.Mount(image, mount))
 	require.Equal(t, "1", loopAttr(t, mount, "loop/dio"), "the loop device writes the image with direct I/O")
 	require.Equal(t, "512", loopAttr(t, mount, "queue/logical_block_size"), "its blocks stay the default where they suffice")
+	require.Equal(t, "1", loopAttr(t, mount, "loop/autoclear"), "the device, and the image's blocks, go with the mount")
 	require.NoError(t, os.WriteFile(filepath.Join(mount, "catalog.ducklake"), []byte("x"), 0o600))
 
 	require.NoError(t, loopfs.Remove(image, mount))
