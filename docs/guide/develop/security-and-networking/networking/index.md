@@ -189,6 +189,17 @@ port 443 at `1.1.1.1`, which a URL can name without a lookup; `https://1.0.0.1` 
   callback: another namespace's, or an `X-Funcd-Namespace` header that names one, gets 403
   `outside the caller's namespace`. Any other way to it, such as a node address at that port, is refused whatever an
   EgressPolicy allows.
+- **A workload's calls to the S3 gateway and to a Lake.** With egress control on, neither is open by itself. The values
+  below hold while funcd's bridge address is `10.63.0.1`, its default:
+  - The S3 gateway: list the IP address and the port of the URL that workers get, which the
+    [reference](../../running-funcd/spec.md#funcdconfigyaml) of `s3gateway.endpoint` explains, in
+    `server.network.internalAllow`. With `s3gateway.listenAddr: 0.0.0.0:9000` and no `s3gateway.endpoint`, that is
+    `10.63.0.1:9000`. The entry opens the gateway to every worker. A Lake needs it, since its engine reads its files
+    through the gateway and no EgressPolicy applies to a Lake.
+  - A Lake: apply an EgressPolicy that names the Functions and Jobs that query it, with the CIDR range `10.63.0.1/32`
+    and the port in the Lake's [`status.proxyPort`](../../services/lake/spec.md#lakestatus).
+
+  The clients on a handler's `ctx`, such as `ctx.blob` and `ctx.kv`, need no rule.
 - **Callers of an authenticated rule.** With `server.auth.edge: true`, the token's credential decides, from
   [`auth.credentials`](../../running-funcd/spec.md#funcdconfigyaml): `viewer` is the smallest role that passes in its
   namespaces, and another namespace gets 403, such as

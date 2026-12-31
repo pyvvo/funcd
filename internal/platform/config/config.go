@@ -121,7 +121,7 @@ type Config struct {
 			// when Egress is on (Linux/containerd only). Zero ⇒ neither runs, and nothing goes out, DNS included.
 			DNSForwarderPort int      `json:"dnsForwarderPort,omitempty" env:"FUNCD_NETWORK_DNS_FORWARDER_PORT" validate:"min=0,max=65535" doc:"The port of the DNS forwarder on the bridge address. A worker's DNS goes only to it, and it answers only the names that an EgressPolicy domain rule allows. 0 runs neither the forwarder nor the gateway, and nothing goes out, DNS included."`
 			DNSResolver      string   `json:"dnsResolver,omitempty" env:"FUNCD_NETWORK_DNS_RESOLVER" doc:"The upstream resolver that the DNS forwarder asks."`
-			InternalAllow    []string `json:"internalAllow,omitempty" env:"FUNCD_NETWORK_INTERNAL_ALLOW" envSeparator:"," doc:"The addresses on the node, as host:port, that workers may reach directly."`
+			InternalAllow    []string `json:"internalAllow,omitempty" env:"FUNCD_NETWORK_INTERNAL_ALLOW" envSeparator:"," doc:"The addresses on the node, as host:port, that workers may reach directly while egress is on. A Lake's engine and an S3 client need the S3 gateway's here, such as 10.63.0.1:9000."`
 			// WorkerSyncInterval is the egress WorkerIndex sync cadence (ADR-0163), a positive duration.
 			WorkerSyncInterval string `json:"workerSyncInterval,omitempty" env:"FUNCD_NETWORK_WORKER_SYNC_INTERVAL" doc:"How often the egress rules follow the workers that start and stop, as a positive duration such as 2s."`
 		} `json:"network,omitempty"`
