@@ -44,10 +44,11 @@ type procEngine struct {
 	hostReads int
 	hostFails int
 
-	mu   sync.Mutex
-	ctrs map[string]*procCtr
-	vols map[string]map[string]string
-	runs []RunSpec
+	mu        sync.Mutex
+	ctrs      map[string]*procCtr
+	vols      map[string]map[string]string
+	runs      []RunSpec
+	inspected []string
 }
 
 type procCtr struct {
@@ -113,6 +114,7 @@ func (e *procEngine) Containers(_ context.Context, labels map[string]string) ([]
 
 func (e *procEngine) Inspect(_ context.Context, name string) (Container, bool, error) {
 	e.mu.Lock()
+	e.inspected = append(e.inspected, name)
 	c, ok := e.ctrs[name]
 	e.mu.Unlock()
 	if !ok {
@@ -347,6 +349,42 @@ func TestWorkersContract(t *testing.T) {
 		return newTestWorkers(t, newProcEngine(t), onHost)
 	})
 	runtimecontract.RequireLimits(t, newTestWorkers(t, newProcEngine(t), onHost), true)
+}
+
+// A call looks its Function's workers up, so that lookup inspects their containers alone, however many others run.
+func TestWorkersOfOneOwnerInspectNoOther(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	e := newProcEngine(t)
+	w := newTestWorkers(t, e, onHost)
+	for _, name := range []v1.ObjectName{"called", "idle-1", "idle-2"} {
+		inst, err := w.Create(ctx, containerrt.WorkerSpec{Namespace: "team-a", Name: name, OwnerKind: v1.KindFunction,
+			Image: "registry.example.com/deno@sha256:aa", Command: []string{"sleep", "30"}})
+		require.NoError(t, err)
+		require.NoError(t, w.Start(ctx, inst.ID))
+	}
+	inspected := func(list func() ([]containerrt.Instance, error)) (names []v1.ObjectName, inspects int) {
+		t.Helper()
+		e.mu.Lock()
+		e.inspected = nil
+		e.mu.Unlock()
+		insts, err := list()
+		require.NoError(t, err)
+		for _, in := range insts {
+			names = append(names, in.Name)
+		}
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		return names, len(e.inspected)
+	}
+	names, inspects := inspected(func() ([]containerrt.Instance, error) {
+		return containerrt.ListOwner(ctx, w, "team-a", v1.KindFunction, "called")
+	})
+	require.Equal(t, []v1.ObjectName{"called"}, names)
+	require.Equal(t, 1, inspects)
+	names, inspects = inspected(func() ([]containerrt.Instance, error) { return w.List(ctx, "team-a") })
+	require.ElementsMatch(t, []v1.ObjectName{"called", "idle-1", "idle-2"}, names)
+	require.Equal(t, 3, inspects)
 }
 
 // workerSpec is a worker of fn's revision with its bundle at /var/funcd/artifact, as the reconciler builds it.

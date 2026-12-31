@@ -569,7 +569,8 @@ func TestJobRunExecutorCancelStopsTheWorker(t *testing.T) {
 // is still stopping.
 func TestJobRunExecutorWaitsForItsName(t *testing.T) {
 	t.Parallel()
-	h := newExecRig(t, 1<<10)
+	rt := &wholeLists{}
+	h := newExecRig(t, 1<<10, func(d *function.Deps) { rt.Runtime, d.Runtime = d.Runtime, rt })
 	h.readyJob(t, nil)
 	stale := runtime.NewInstanceID("default", "hello-a", "hello-v0", 0)
 	_, err := h.rt.Create(context.Background(), runtime.WorkerSpec{Namespace: "default", Name: "hello-a", OwnerKind: v1.KindJobRun, Revision: "hello-v0"})
@@ -577,8 +578,10 @@ func TestJobRunExecutorWaitsForItsName(t *testing.T) {
 	require.NoError(t, h.rt.Start(context.Background(), stale))
 	h.run(t, "hello-a", `{}`, nil)
 	h.pass(t, "hello-a")
+	lists := rt.n.Load()
 	time.Sleep(200 * time.Millisecond)
 	require.Empty(t, h.createdFor("hello-a", "hello-v1"), "no worker while one of its name remains")
+	require.Equal(t, lists, rt.n.Load(), "the wait asks about the workers of its name only")
 
 	require.NoError(t, h.rt.Stop(context.Background(), stale))
 	require.NoError(t, h.rt.Remove(context.Background(), stale))

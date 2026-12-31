@@ -2489,17 +2489,11 @@ func (r *Reconciler) stopRevision(ctx context.Context, fn *v1.Function, rev v1.O
 // member's, so a member's solo lookups never collide with the pool (ADR-0046). Another kind's
 // worker of the same name, a Lake engine, is never one of them (ADR-0152).
 func (r *Reconciler) namedInstances(ctx context.Context, ns v1.NamespaceName, name v1.ObjectName) ([]runtime.Instance, error) {
-	all, err := r.runtime.List(ctx, ns)
+	insts, err := runtime.ListOwner(ctx, r.runtime, ns, v1.KindFunction, name)
 	if err != nil {
 		return nil, fault.Wrapf(err, fault.KindOf(err), "function.instances", "list workers")
 	}
-	out := make([]runtime.Instance, 0, len(all))
-	for _, in := range all {
-		if in.OwnerKind == v1.KindFunction && in.Name == name {
-			out = append(out, in)
-		}
-	}
-	return out, nil
+	return insts, nil
 }
 
 // teardown stops and removes every worker of a (deleted) function.

@@ -296,6 +296,43 @@ func RunContract(t *testing.T, newRuntime func(t *testing.T) runtime.Runtime) {
 		require.NoError(t, rt.Stop(ctx, inst.ID))
 	})
 
+	// ADR-0152: an owner's lookup returns its own workers as List does: no other name's, and no other kind's of its name.
+	t.Run("workers-of-one-owner", func(t *testing.T) {
+		ctx := context.Background()
+		rt := newRuntime(t)
+		t.Cleanup(func() { _ = rt.Close() })
+
+		start := func(name string, change func(*runtime.WorkerSpec)) runtime.InstanceID {
+			t.Helper()
+			spec := specOf(t, name, []string{"sleep", "30"})
+			change(&spec)
+			inst, err := rt.Create(ctx, spec)
+			require.NoError(t, err)
+			require.NoError(t, rt.Start(ctx, inst.ID))
+			t.Cleanup(func() { _ = rt.Stop(ctx, inst.ID) })
+			return inst.ID
+		}
+		own := []runtime.InstanceID{
+			start("own", func(*runtime.WorkerSpec) {}),
+			start("own", func(s *runtime.WorkerSpec) { s.Replica = 1 }),
+		}
+		start("other", func(*runtime.WorkerSpec) {})
+		start("own", func(s *runtime.WorkerSpec) { s.OwnerKind, s.Revision = v1alpha1.KindLake, "lake" })
+
+		insts, err := runtime.ListOwner(ctx, rt, "default", v1alpha1.KindFunction, "own")
+		require.NoError(t, err)
+		var got []runtime.InstanceID
+		for _, in := range insts {
+			got = append(got, in.ID)
+			require.Equal(t, runtime.StateRunning, in.State)
+			require.Positive(t, in.PID)
+		}
+		require.ElementsMatch(t, own, got)
+		insts, err = runtime.ListOwner(ctx, rt, "elsewhere", v1alpha1.KindFunction, "own")
+		require.NoError(t, err)
+		require.Empty(t, insts, "another namespace's workers")
+	})
+
 	// ADR-0152: every creator names the kind it creates a worker for.
 	t.Run("worker-owner-kind-required", func(t *testing.T) {
 		ctx := context.Background()
