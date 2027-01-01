@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.61.0](https://github.com/pyvvo/funcd/compare/v0.60.2...v0.61.0) (2027-01-01)
+
+
+### Features
+
+* **funcdctl:** funcdctl dev signs users in behind an https proxy ([#1671](https://github.com/pyvvo/funcd/issues/1671)) ([50eb5ec](https://github.com/pyvvo/funcd/commit/50eb5ec2c1e6ad906f8ff9b4b70dff02f3e2f7a3))
+
 ## [0.60.2](https://github.com/pyvvo/funcd/compare/v0.60.1...v0.60.2) (2026-12-31)
 
 
