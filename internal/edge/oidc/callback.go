@@ -20,8 +20,11 @@ type Callbacks struct {
 // HTTPS reports whether the callbacks are https, with Secure __Host- cookies.
 func (c Callbacks) HTTPS() bool { return c.TLS || c.Scheme == "https" }
 
-// URL is host's callback; the scheme's own port is left out.
-func (c Callbacks) URL(host string) string {
+// URL is host's callback.
+func (c Callbacks) URL(host string) string { return c.Origin(host) + callbackPath }
+
+// Origin is the address browsers reach host at, <scheme>://<host>[:<port>]; the scheme's own port is left out.
+func (c Callbacks) Origin(host string) string {
 	scheme, port := "http", c.Port
 	if c.HTTPS() {
 		scheme = "https"
@@ -30,9 +33,9 @@ func (c Callbacks) URL(host string) string {
 		port = c.Bound()
 	}
 	if port == 0 || scheme == "https" && port == defaultHTTPSPort || scheme == "http" && port == defaultHTTPPort {
-		return scheme + "://" + bracketed(host) + callbackPath
+		return scheme + "://" + bracketed(host)
 	}
-	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port)) + callbackPath
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(port))
 }
 
 const (

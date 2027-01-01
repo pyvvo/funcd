@@ -32,4 +32,6 @@ The banner then names each gateway URL on the IPv4 address of the machine's defa
 its bottom names 127.0.0.1 and the machine's other IPv4 addresses, on which the same URLs answer; a fixed `--gport` keeps
 the URLs the same across restarts. A Route or a Site with a host answers only on that host, so its URL keeps the host.
 With `liveReload: true`, a Site page opened on another device does not reload when the Site changes.
+Behind a proxy that terminates TLS, `dev.platform.server.edgePublicScheme: https` in `funcdctl.config.yaml` lets users
+[sign in](../../security-and-networking/sign-in/index.md#run-it-locally) at the proxy's address.
 The [Spec](spec.md) tab lists every command with its flags, and marks the ones that only the dev build has.

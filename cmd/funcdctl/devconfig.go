@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -21,6 +22,7 @@ import (
 	yamlv3 "go.yaml.in/yaml/v3"
 
 	"github.com/pyvvo/funcd/api/fault"
+	"github.com/pyvvo/funcd/internal/edge/oidc"
 )
 
 // devConfigFile is the file that holds what `funcdctl dev` is run with (ADR-0254 Decision 1). Its name is not
@@ -75,7 +77,7 @@ type devWatchEntry struct {
 	Dir  string `yaml:"dir"`
 }
 
-// devFilePlatform holds the three FuncdConfig keys dev takes, in FuncdConfig's syntax (ADR-0254 Decision 4).
+// devFilePlatform holds the FuncdConfig keys dev takes, in FuncdConfig's syntax (ADR-0254 Decision 4).
 type devFilePlatform struct {
 	Runtime struct {
 		HandOutSettle string `yaml:"handOutSettle"`
@@ -90,6 +92,30 @@ type devFilePlatform struct {
 	Volumes struct {
 		MeasureInterval string `yaml:"measureInterval"`
 	} `yaml:"volumes"`
+	// Server is how browsers reach the gateway through a proxy that terminates TLS (ADR-0335 Decision 9).
+	Server devFileServer `yaml:"server"`
+}
+
+// devFileServer holds platform's server keys: the scheme and the port of the edge sign-in's callbacks.
+type devFileServer struct {
+	EdgePublicScheme string `yaml:"edgePublicScheme"`
+	EdgePublicPort   int    `yaml:"edgePublicPort"`
+}
+
+// check refuses a scheme and a port that the daemon refuses.
+func (s devFileServer) check(op string) error {
+	if s.EdgePublicScheme != "" && s.EdgePublicScheme != "http" && s.EdgePublicScheme != "https" {
+		return fault.Invalidf(op, "%s: dev.platform.server.edgePublicScheme %q is not http or https", devConfigFile, s.EdgePublicScheme)
+	}
+	if s.EdgePublicPort < 0 || s.EdgePublicPort > math.MaxUint16 {
+		return fault.Invalidf(op, "%s: dev.platform.server.edgePublicPort %d is not a port", devConfigFile, s.EdgePublicPort)
+	}
+	return nil
+}
+
+// callbacks is where browsers reach the gateway, bound at port, by these keys.
+func (s devFileServer) callbacks(port int) oidc.Callbacks {
+	return oidc.Callbacks{Scheme: s.EdgePublicScheme, Port: s.EdgePublicPort, Bound: func() int { return port }}
 }
 
 // envFileKeyFormat is an envFile line's KEY: an environment variable name.
@@ -106,7 +132,8 @@ func devFileKeyNames() []string {
 
 // devPlatformKeys are the FuncdConfig keys platform takes (Decision 4).
 func devPlatformKeys() []string {
-	return []string{"runtime.handOutSettle", "eventing.blobPollInterval", "funclog.segmentMaxAge", "volumes.measureInterval"}
+	return []string{"runtime.handOutSettle", "eventing.blobPollInterval", "funclog.segmentMaxAge", "volumes.measureInterval",
+		"server.edgePublicScheme", "server.edgePublicPort"}
 }
 
 // devReloadKeys are the keys whose change reloads; any other needs a restart (Decision 6).
@@ -248,17 +275,21 @@ func decodeDevFile(op string, data []byte) (devFileKeys, error) {
 	if err := checkWatchEntries(op, keys.Watch); err != nil {
 		return keys, err
 	}
+	if err := keys.Platform.Server.check(op); err != nil {
+		return keys, err
+	}
 	if _, err := keys.pace(op); err != nil {
 		return keys, err
 	}
 	return keys, nil
 }
 
-// checkPlatformKeys refuses any leaf under platform that is not one of Decision 4's three keys.
+// checkPlatformKeys refuses any leaf under platform that is not one of devPlatformKeys.
 func checkPlatformKeys(op string, n *yamlv3.Node, prefix string) error {
 	refuse := func(key string) error {
-		return fault.Invalidf(op, "%s: platform takes runtime.handOutSettle, eventing.blobPollInterval, funclog.segmentMaxAge and volumes.measureInterval, not %s",
-			devConfigFile, key)
+		keys := devPlatformKeys()
+		last := len(keys) - 1
+		return fault.Invalidf(op, "%s: platform takes %s and %s, not %s", devConfigFile, strings.Join(keys[:last], ", "), keys[last], key)
 	}
 	if n.Kind != yamlv3.MappingNode {
 		return refuse(strings.TrimSuffix(prefix, "."))
@@ -497,6 +528,7 @@ func resolveDevRun(op, start string, args []string, flags *pflag.FlagSet, cfg *d
 			*p.dst = p.val
 		}
 	}
+	cfg.server = k.Platform.Server
 	if cfg.pace, err = k.pace(op); err != nil {
 		return "", nil, err
 	}
@@ -615,6 +647,8 @@ func changedDevKeys(a, b devFileKeys) []string {
 		{"cport", a.Cport == b.Cport}, {"containers", a.Containers == b.Containers}, {"lan", a.LAN == b.LAN}, {"env", maps.Equal(a.Env, b.Env)}, {"envFile", a.EnvFile == b.EnvFile},
 		{"platform.runtime.handOutSettle", a.Platform.Runtime.HandOutSettle == b.Platform.Runtime.HandOutSettle},
 		{"platform.eventing.blobPollInterval", a.Platform.Eventing.BlobPollInterval == b.Platform.Eventing.BlobPollInterval},
+		{"platform.server.edgePublicScheme", a.Platform.Server.EdgePublicScheme == b.Platform.Server.EdgePublicScheme},
+		{"platform.server.edgePublicPort", a.Platform.Server.EdgePublicPort == b.Platform.Server.EdgePublicPort},
 		{"platform.funclog.segmentMaxAge", a.Platform.Funclog.SegmentMaxAge == b.Platform.Funclog.SegmentMaxAge},
 		{"platform.volumes.measureInterval", a.Platform.Volumes.MeasureInterval == b.Platform.Volumes.MeasureInterval},
 		{"watch", slices.Equal(a.Watch, b.Watch)}, {"liveReload", a.LiveReload == b.LiveReload},
