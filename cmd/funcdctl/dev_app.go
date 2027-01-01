@@ -12,13 +12,13 @@ import (
 	"io/fs"
 	"log/slog"
 	"maps"
-	"net"
 	neturl "net/url"
 	"os"
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1223,7 +1223,7 @@ func (d *devInstance) appRevision() string {
 
 // appEndpoints are the banner's lines for the App: each Route's paths and each Site's URL on the gateway, a line that
 // names no host on the shown gateway URL, a LAN address's under --lan (ADR-0361 Decision 3, amended 2026-11-27). A line
-// with a host names its host: its rule answers only there.
+// with a host names the address browsers reach that host at: its rule answers only there.
 func (d *devInstance) appEndpoints() [][2]string {
 	var out [][2]string
 	add := func(name, host, path string) {
@@ -1231,11 +1231,11 @@ func (d *devInstance) appEndpoints() [][2]string {
 			out = append(out, [2]string{name, d.shownGatewayURL() + path})
 			return
 		}
+		port := 0
 		if u, err := neturl.Parse(d.gatewayURL); err == nil {
-			out = append(out, [2]string{name, "http://" + net.JoinHostPort(host, u.Port()) + path})
-			return
+			port, _ = strconv.Atoi(u.Port())
 		}
-		out = append(out, [2]string{name, d.gatewayURL + path})
+		out = append(out, [2]string{name, d.server.callbacks(port).Origin(host) + path})
 	}
 	for _, r := range d.app.Spec.Routes {
 		for _, rule := range r.Rules {

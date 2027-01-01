@@ -7,6 +7,9 @@
   choice, brought back to the decider. The judge added the per-mode rule for a Secret no document defines, a missing
   `envFile` read as empty, the `envFile` as a reload input in both modes and the corrected reason for the drain
   default.
+- **Amended in place**: 2027-01-01, by the decider on [#1670](https://github.com/pyvvo/funcd/issues/1670):
+  `dev.platform` also takes `server.edgePublicScheme` and `server.edgePublicPort`, for a proxy that terminates TLS in
+  front of dev (Decision 4)
 - **Date**: 2026-10-20
 - **Deciders**: green-0-rabbit
 - **Tags**: dx, cli, dev, config, secrets
@@ -71,6 +74,10 @@ dev:
   second, a change saved right after another is not held for 2 s, and `funcdctl logs` shows a line within about a
   second; a folder of resource files with a blob EventSource gets the same poll. *Given*
   `dev.platform.eventing.blobPollInterval: 5s`, *Then* the upload waits for that poll.
+- **scenario: dev-sign-in-behind-https** (amended 2027-01-01) — *Given* `dev.platform.server.edgePublicScheme: https`,
+  and an OIDCProvider and a Route with its `oidc` stance on `mac.example.test`, *When* a browser opens the Route through
+  a proxy that terminates TLS and keeps the `Host` header, *Then* funcd registers and uses the callback
+  `https://mac.example.test/.auth/callback`, and the sign-in's cookies are Secure.
 - **scenario: dev-config-reload** — *When* the file's `build`, `values`, `apply` or `env`, or the contents of its
   `envFile`, change, *Then* dev reloads as for a saved build; a change that does not decode is printed and dev runs on.
   *When* another key changes, *Then* dev prints that a restart applies it and runs on as it was.
@@ -105,6 +112,7 @@ fetched from a vault; dev's modes themselves (ADR-0247, ADR-0253).
 | C. Flags only, as today | Nothing new | Long commands and remembered steps | Rejected |
 | D. A `FuncdConfig` document for the cadences | The daemon's file | It brings server, storage and auth settings dev owns; folder mode skips it | Rejected |
 | E. `env` before `envFile` (compose's order) | compose's habit | The committed fake value beats a developer's real one | Rejected (the decider) |
+| F. One key or flag with dev's whole public URL (amended 2027-01-01) | one value to set | each Route and Site already names its host, and the daemon has the two keys under `server` | Rejected: the daemon's keys |
 
 ## Decision
 
@@ -118,10 +126,14 @@ fetched from a vault; dev's modes themselves (ADR-0247, ADR-0253).
 3. **A flag wins**: a flag given on the command line replaces the file's key, and a repeatable flag the whole list. A
    directory given as the argument replaces `dev.dir`; when it is not a template, the file's App-only keys are
    ignored.
-4. **`dev.platform`** takes three `FuncdConfig` keys, in its syntax: `runtime.handOutSettle`,
-   `eventing.blobPollInterval` and `funclog.segmentMaxAge`. Dev passes them to `funcd.WithPacing`,
-   `funcd.WithBlobPollInterval` and `funcd.WithFunclog`. Any other key is refused. **Dev's defaults**, in both modes,
-   are `250ms`, `1s` and `1s`, where production's are 2 s, 15 s and 10 s. `handOutSettle` covers the gap between
+4. **`dev.platform`** takes `FuncdConfig` keys, in its syntax (amended 2027-01-01): the cadences
+   `runtime.handOutSettle`, `eventing.blobPollInterval` and `funclog.segmentMaxAge`, which dev passes to
+   `funcd.WithPacing`, `funcd.WithBlobPollInterval` and `funcd.WithFunclog`; `volumes.measureInterval` (ADR-0262
+   Decision 10); and `server.edgePublicScheme` and `server.edgePublicPort`, the address at which browsers reach the
+   gateway through a proxy that terminates TLS, from which the edge's sign-in builds its callbacks and its cookies
+   (ADR-0335 Decision 9), with the daemon's checks and defaults. Under them the App's banner names a Route's or a
+   Site's host as browsers reach it. Any other key is refused. **Dev's defaults** of the cadences, in both modes, are
+   `250ms`, `1s` and `1s`, where production's are 2 s, 15 s and 10 s. `handOutSettle` covers the gap between
    resolving an upstream and calling it (ADR-0143 Decision 6), and calls in flight are counted apart, so a short
    settle drops none; ADR-0163's own scenario runs `200ms`. A list or a flush every second costs nothing on one
    machine. The live check measures all three.
@@ -155,6 +167,8 @@ None.
 | `dev.platform.runtime.handOutSettle` | duration | `250ms` |
 | `dev.platform.eventing.blobPollInterval` | duration | `1s` |
 | `dev.platform.funclog.segmentMaxAge` | duration | `1s` |
+| `dev.platform.server.edgePublicScheme` (amended 2027-01-01) | `http` or `https` | `http` |
+| `dev.platform.server.edgePublicPort` (amended 2027-01-01) | int, a port | `0`: the gateway's bound port, none with `https` |
 
 | Consumes | Exposes |
 |---|---|
@@ -163,8 +177,10 @@ None.
 Messages, each naming the file it reads:
 
 - `funcdctl.config.yaml: unknown key <key>`, for a root key or a key under `dev`;
-- `funcdctl.config.yaml: platform takes runtime.handOutSettle, eventing.blobPollInterval and funclog.segmentMaxAge,
-  not <key>`;
+- `funcdctl.config.yaml: platform takes runtime.handOutSettle, eventing.blobPollInterval, funclog.segmentMaxAge,
+  volumes.measureInterval, server.edgePublicScheme and server.edgePublicPort, not <key>` (amended 2027-01-01);
+- `funcdctl.config.yaml: dev.platform.server.edgePublicScheme "<value>" is not http or https`, and
+  `funcdctl.config.yaml: dev.platform.server.edgePublicPort <value> is not a port` (amended 2027-01-01);
 - `<envFile>:<line>: not KEY=value`;
 - `<App <app> | Function <fn> of <file>> declares Secret <secret> with key <KEY>; set it in the shell[, in
   <envFile>] or under dev.env in funcdctl.config.yaml`;
@@ -189,7 +205,8 @@ Messages, each naming the file it reads:
 
 - [ ] The file is read from the directory dev starts in, strictly, with paths relative to it.
 - [ ] Each key acts as its flag; a given flag replaces the key; App-only keys need a template `dir`.
-- [ ] `platform` accepts only the three keys, and dev's defaults are `250ms`, `1s` and `1s` in both modes.
+- [ ] `platform` accepts only Decision 4's keys (amended 2027-01-01), and dev's defaults are `250ms`, `1s` and `1s` in
+      both modes.
 - [ ] A declared Secret no document defines takes each key from the shell, then `envFile`, then `env`; a missing one
       names the three places; a missing `envFile` reads as empty.
 - [ ] A change to the file or to its `envFile` reloads, asks for a restart, or is printed, as Decision 6 says.
@@ -199,6 +216,10 @@ Messages, each naming the file it reads:
 
 - **Positive**: `funcdctl dev` alone runs a project; an agent reads one file instead of a remembered command.
 - **Negative**: two ways to set a flag; dev's cadences differ from production's by default.
+- **Negative** (amended 2027-01-01): with `edgePublicScheme: https` every host's callback is https, so a sign-in at the
+  gateway's own http address no longer comes back. The live reload stream stays on 127.0.0.1, so a Site opened through
+  the proxy does not reload by itself, and dev still has no authenticator of its own: whoever reaches the proxy calls
+  what asks for no sign-in.
 - **Risks accepted**: a developer may commit a real secret under `env`; the docs and the message say where real
   values go, and nothing enforces it.
 

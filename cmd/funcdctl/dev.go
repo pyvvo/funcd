@@ -17,6 +17,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -91,7 +92,8 @@ func (a *cli) devCmd() *cobra.Command {
 			"flags in camelCase (dir, values, build, hooks, apply, persist, persistTo, gport, s3port, cport, containers, " +
 			"lan), plus env and " +
 			"envFile for the values of a declared Secret no document defines, platform for runtime.handOutSettle, " +
-			"eventing.blobPollInterval and funclog.segmentMaxAge, and addons.runtime, docker or containerd, the container " +
+			"eventing.blobPollInterval, funclog.segmentMaxAge, and server.edgePublicScheme and server.edgePublicPort, the " +
+			"address browsers sign in at behind an https proxy, and addons.runtime, docker or containerd, the container " +
 			"engine that runs the add-ons' engines, Docker first when it is unset. A flag given here replaces its key, and " +
 			"a dir argument replaces dev.dir.\n\n" +
 			"For an App template the file also takes watch, a list of name, run and dir: dev starts each command, waits " +
@@ -186,6 +188,7 @@ type devConfig struct {
 	beforeSitePush func(key string)
 	// cacheDir holds the state dir without --persist (ADR-0167); "" ⇒ os.UserCacheDir. A test passes its own.
 	cacheDir string
+	server   devFileServer    // the edge sign-in's public scheme and port (ADR-0335 Decision 9); zero ⇒ the gateway's own
 	pace     devPace          // the three cadences (ADR-0254 Decision 4); zero ⇒ dev's defaults
 	secrets  devSecretSources // where a declared Secret no document defines takes its values (ADR-0254 Decision 5)
 	file     *devFileState    // funcdctl.config.yaml as read at start, nil without one; the reload re-reads it
@@ -198,6 +201,8 @@ type devConfig struct {
 	addonDrivers  devAddonDrivers
 	// addonImages reads the images of the add-ons' kinds in place of their registries; a test's.
 	addonImages addonsvc.ImageReader
+	// platform is more options for dev's platform; a test's, for the sign-in's provider.
+	platform []funcd.Option
 }
 
 // startDev is the entry seam tests drive (no signal handling, no blocking): it reads dir (ADR-0247 Decision 4), boots
@@ -1050,7 +1055,8 @@ func (s *devLogStyler) format(l funcd.LogLine) string {
 type devInstance struct {
 	platform   *funcd.Platform
 	client     *sdk.Client
-	gatewayURL string // the data-plane base URL functions are invoked at (POST <url>/function/<name>)
+	server     devFileServer // the edge sign-in's public scheme and port, for the banner's hosts
+	gatewayURL string        // the data-plane base URL functions are invoked at (POST <url>/function/<name>)
 	// networkURLs are the gateway's base URLs on the LAN addresses found at start, the default route's first: the
 	// banner's lines name the first and its note the rest. offLoopback says the gateway listens off loopback, which the
 	// banner's title and warning name (ADR-0361).
@@ -1225,6 +1231,10 @@ func (a *cli) devPlatformOptions(ctx context.Context, op string, folder *devFold
 		funcd.WithBlobPollInterval(cfg.pace.blobPollInterval),
 		funcd.WithFunclog(cfg.pace.segmentMaxAge, 0),
 	)
+	// Behind a proxy that terminates TLS, the edge's sign-in uses the address browsers see (ADR-0254 Decision 4).
+	inst.server = cfg.server
+	opts = append(opts, funcd.WithEdgePublicScheme(cmp.Or(cfg.server.EdgePublicScheme, "http")), funcd.WithEdgePublicPort(cfg.server.EdgePublicPort))
+	opts = append(opts, cfg.platform...)
 	catOpts, caterr := devLakeOptions(plan, stateDir, folder, inst)
 	if caterr != nil {
 		return nil, caterr
