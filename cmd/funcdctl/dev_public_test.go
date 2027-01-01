@@ -16,27 +16,38 @@ import (
 	"github.com/pyvvo/funcd/pkg/funcd"
 )
 
-const (
-	publicHost       = "mac.example.test"
-	publicSchemeFile = "dev:\n  platform:\n    server:\n      edgePublicScheme: https\n"
-)
+const publicHost = "mac.example.test"
 
 // scenario: dev-sign-in-behind-https (ADR-0254 Decision 4) — with dev.platform.server.edgePublicScheme: https, behind a
-// proxy that terminates TLS and keeps the Host header, the edge registers and uses an https callback without the
-// gateway's port, and its state cookie is Secure with the __Host- prefix.
+// proxy that terminates TLS and keeps the Host header, the edge registers and uses an https callback with the proxy's
+// port in place of the gateway's, and its state cookie is Secure with the __Host- prefix.
 func TestScenarioDevSignInBehindHTTPS(t *testing.T) {
 	requireNode(t)
 	t.Parallel()
+	for name, tc := range map[string]struct{ port, callback string }{
+		"proxy on 443":       {callback: "https://" + publicHost + "/.auth/callback"},
+		"proxy on port 8443": {port: "      edgePublicPort: 8443\n", callback: "https://" + publicHost + ":8443/.auth/callback"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			devSignInBehindHTTPS(t, "dev:\n  platform:\n    server:\n      edgePublicScheme: https\n"+tc.port, tc.callback)
+		})
+	}
+}
+
+// devSignInBehindHTTPS runs dev from file and checks where its edge sends a visitor of publicHost.
+func devSignInBehindHTTPS(t *testing.T, file, callback string) {
 	ctx := context.Background()
 	idp := oidcprovider.New(t, oidcprovider.Options{})
 	files := nodeFunction("api", "", okBuild)
-	files[devConfigFile] = publicSchemeFile
+	files[devConfigFile] = file
 	dir := devProject(t, files)
 	var cfg devConfig
 	_, _, err := resolveDevRun("test", dir, nil, nil, &cfg)
 	require.NoError(t, err)
 	cfg.platform = []funcd.Option{funcd.WithOIDCBackChannel(idp.Transport())}
 	inst := startDevWith(t, dir, cfg)
+	require.Equal(t, cfg.server, inst.server, "the address that the banner's hosts take")
 
 	provider := &v1.OIDCProvider{TypeMeta: v1.TypeMeta{APIVersion: v1.KindOIDCProvider.GVK().APIVersion(), Kind: v1.KindOIDCProvider}}
 	provider.Name, provider.Namespace, provider.ResourceGroup = "sso", devNamespace, "rg1"
@@ -67,7 +78,6 @@ func TestScenarioDevSignInBehindHTTPS(t *testing.T) {
 		cookies = resp.Cookies()
 		return err == nil && resp.StatusCode == http.StatusFound
 	}, 20*time.Second, 50*time.Millisecond, "the edge sends a visitor to the provider")
-	const callback = "https://" + publicHost + "/.auth/callback"
 	require.Equal(t, callback, signIn.Query().Get("redirect_uri"))
 	require.Len(t, cookies, 1)
 	require.Equal(t, "__Host-funcd_auth."+devNamespace+".sso", cookies[0].Name)
@@ -105,5 +115,9 @@ func TestDevPublicAddressChangeNeedsARestart(t *testing.T) {
 	t.Parallel()
 	var https devFileKeys
 	https.Platform.Server = devFileServer{EdgePublicScheme: "https", EdgePublicPort: 8443}
-	require.Equal(t, []string{"platform.server.edgePublicScheme", "platform.server.edgePublicPort"}, changedDevKeys(devFileKeys{}, https))
+	changed := changedDevKeys(devFileKeys{}, https)
+	require.Equal(t, []string{"platform.server.edgePublicScheme", "platform.server.edgePublicPort"}, changed)
+	for _, key := range changed {
+		require.NotContains(t, devReloadKeys(), key)
+	}
 }

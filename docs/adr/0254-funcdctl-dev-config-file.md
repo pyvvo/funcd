@@ -172,7 +172,7 @@ None.
 
 | Consumes | Exposes |
 |---|---|
-| `funcdctl.config.yaml`, its `envFile`, the shell's environment | the flags' effect; the three cadences on dev's platform; the Secret values |
+| `funcdctl.config.yaml`, its `envFile`, the shell's environment | the flags' effect; on dev's platform the cadences and, amended 2027-01-01, the public address of the edge's sign-in; the Secret values |
 
 Messages, each naming the file it reads:
 
@@ -194,7 +194,8 @@ Messages, each naming the file it reads:
   - `cmd/funcdctl/dev.go` and `dev_app.go`: the merged config; the cadences in the platform's options; one secret
     lookup that both modes call; the file and the `envFile` among the reload's inputs.
   - Tests (`-tags dev`, `cmd/funcdctl/devconfig_test.go`): one per scenario, named after it, on the todo App's copy;
-    table tests for the strict decode, the precedence and the `envFile` format.
+    table tests for the strict decode, the precedence and the `envFile` format. `dev-sign-in-behind-https` is in
+    `cmd/funcdctl/dev_public_test.go`, on a folder of one Function (amended 2027-01-01).
   - `funcdctl dev --help` names the file.
 - **Live check**, recorded in the PR: experiment 0001 rerun from a `funcdctl.config.yaml`, showing the upload, logs
   and back-to-back timings under the defaults.
@@ -217,9 +218,9 @@ Messages, each naming the file it reads:
 - **Positive**: `funcdctl dev` alone runs a project; an agent reads one file instead of a remembered command.
 - **Negative**: two ways to set a flag; dev's cadences differ from production's by default.
 - **Negative** (amended 2027-01-01): with `edgePublicScheme: https` every host's callback is https, so a sign-in at the
-  gateway's own http address no longer comes back. The live reload stream stays on 127.0.0.1, so a Site opened through
-  the proxy does not reload by itself, and dev still has no authenticator of its own: whoever reaches the proxy calls
-  what asks for no sign-in.
+  gateway's own http address no longer comes back. The live reload stream stays on 127.0.0.1, so a Site opened on
+  another device does not reload by itself, and dev still has no authenticator of its own: whoever reaches the proxy
+  calls what asks for no sign-in.
 - **Risks accepted**: a developer may commit a real secret under `env`; the docs and the message say where real
   values go, and nothing enforces it.
 
@@ -234,4 +235,5 @@ Messages, each naming the file it reads:
 - `pkg/funcd/options.go:879` (`WithPacing`), `:352` (`WithBlobPollInterval`), `:119` (`WithFunclog`);
   `internal/platform/config/config.go:240`, `:288`, `:360` (the three keys); `cmd/funcdctl/dev.go:297` (folder mode's
   declared Secrets).
+- #1670, the amendment of 2027-01-01: ADR-0335 Decision 9 holds the daemon's two keys.
 - docker compose's `environment` and `env_file` (the model for `env` and `envFile`).

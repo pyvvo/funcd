@@ -259,16 +259,18 @@ provider is missing, or `ProviderNotReady` while the provider fails a check, whi
 
 ## Run it locally
 
-Under `funcdctl dev`, the edge serves http, so its cookies are not `Secure`. rauthy accepts an http redirect URI on a
-loopback host only: sign users in on `localhost` or `127.0.0.1`.
+By default, the edge of `funcdctl dev` serves http, so its cookies are not `Secure`. rauthy accepts an http redirect URI
+on a loopback host only: sign users in on `localhost` or `127.0.0.1`.
 
 To sign in from another device, such as a phone, run a proxy on the same machine that terminates TLS and keeps the
 `Host` header, and send its requests to dev's gateway on a fixed [`gport`](../../tools/funcdctl/spec.md#funcdctl-dev).
 In `funcdctl.config.yaml`, set `dev.platform.server.edgePublicScheme` to `https`, and
 `dev.platform.server.edgePublicPort` to the proxy's port when it is not 443. Then write the proxy's host name into the
-objects as [Deploy it](#deploy-it) says. One name can serve both: the IdentityProvider answers under `/auth/v1`, and the
-app's Route takes the other paths. While the scheme is `https`, users sign in at the proxy's address only, and a Site
-opened there does not reload by itself. Whoever reaches the proxy can call every Function, Route and Site of dev that
+objects as [Deploy it](#deploy-it) says; `publicHost` and `issuer` also need the port when it is not 443. One name can
+serve both: the IdentityProvider answers under `/auth/v1`, and the app's Route takes the other paths.
+
+While the scheme is `https`, the cookies are `Secure`, and users sign in at the proxy's address only. A Site opened on
+another device does not reload by itself. Whoever reaches the proxy can call every Function, Route and Site of dev that
 asks for no sign-in.
 
 ## Deploy it
