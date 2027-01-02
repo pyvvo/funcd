@@ -110,16 +110,17 @@ By default, a step runs once all its parents have succeeded.
 
 - [`when.condition`](spec.md#workflowspecstepswhen) is a JavaScript expression between `${{` and `}}` over `input` and
   `step.<name>.output` of a parent whose output has a schema. A name that has a hyphen or starts with a digit goes
-  between brackets, as in `step["img-to-3d"].output["file-name"]`. A false condition makes the step `Skipped`, with the
-  steps that need it.
+  between brackets, as in `step["img-to-3d"].output["file-name"]`; a name made only of digits cannot be read. A false
+  condition makes the step `Skipped`, with the steps that need it.
 - [`join`](spec.md#workflowspecsteps) `all`, the default, skips the step unless every parent succeeded; `any` waits for
   every parent, then runs on the outputs of those that succeeded.
 
 funcd checks each condition against the contracts before the Workflow is Ready: one that reads a missing field, uses
 another type, or reads a built-in step's output leaves it `Pending` with `WhenTypeError`. So does one that reads a field
-that may be absent, unless the field has a default in its schema or the condition tests it first, as in
-`input.day !== undefined && input.day === "mon"`. An optional field may be absent, and so may an `input` field that the
-first step's `params` set.
+that may be absent: an optional field, or an `input` field that the first step's `params` set. Give the field a default
+in its schema, or test it and put all the rest in parentheses, as in
+`input.day !== undefined && (input.n > 1 && input.day === "mon")`. With `join: any`, a parent's whole output may be
+absent: test `step.<name>.output` itself in the same way, since a default of its fields does not help.
 
 ### TypeScript
 
