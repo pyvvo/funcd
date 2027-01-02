@@ -26,7 +26,8 @@ type stepNode struct {
 	name      v1.ObjectName
 	dependsOn []v1.ObjectName
 	join      v1.JoinMode
-	hasWhen   bool // whether the step carries a when.condition (evaluated by the engine)
+	hasWhen   bool            // whether the step carries a when.condition (evaluated by the engine)
+	params    map[string]bool // the input fields its spec.params set
 
 	phase    v1.StepPhase
 	spanID   string // ADR-0105: engine-minted trace span-id, so a successor parents on it (nested DAG waterfall)
@@ -71,6 +72,7 @@ func newRunState(spec v1.WorkflowSpec) *runState {
 			dependsOn: append([]v1.ObjectName(nil), deps[s.Name]...),
 			join:      s.Join,
 			hasWhen:   s.When != nil,
+			params:    paramsKeys(s),
 			phase:     v1.StepPending,
 		}
 		rs.order = append(rs.order, s.Name)

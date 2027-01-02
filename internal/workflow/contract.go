@@ -79,7 +79,8 @@ func compositeSchema(parents []v1.ObjectName) json.RawMessage {
 
 // deriveWorkflowContract combines the root steps' input schemas, keeping each property's default so a
 // when: on input binds it (ADR-0095); a conflicting primitive or default on a shared field ⇒ error,
-// RootSchemaConflict. It composes the leaf outputs: a single leaf ⇒ its output verbatim, multiple
+// RootSchemaConflict. A field that a root's params set is not required, since that step never takes it from the run input
+// (ADR-0094). It composes the leaf outputs: a single leaf ⇒ its output verbatim, multiple
 // leaves ⇒ the composite keyed by step name (symmetric with the run-output model).
 // The onFailure handler is outside the DAG, so it is never a root (ADR-0094).
 func deriveWorkflowContract(rs *runState, contracts map[v1.ObjectName]v1.WorkflowContract) (v1.WorkflowContract, error) {
@@ -120,7 +121,9 @@ func deriveWorkflowContract(rs *runState, contracts map[v1.ObjectName]v1.Workflo
 			mergedDefaults[field] = def
 		}
 		for _, r := range in.Required {
-			requiredSet[r] = true
+			if !n.params[r] {
+				requiredSet[r] = true
+			}
 		}
 	}
 	input := marshalObjectSchema(mergedProps, mergedDefaults, requiredSet)
