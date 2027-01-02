@@ -109,13 +109,18 @@ unless `--allow-drift`. Press Ctrl-C in the first terminal to stop.
 By default, a step runs once all its parents have succeeded.
 
 - [`when.condition`](spec.md#workflowspecstepswhen) is a JavaScript expression between `${{` and `}}` over `input` and
-  `step.<name>.output` of a parent whose output has a schema. A false condition makes the step `Skipped`, with the
-  steps that need it.
+  `step.<name>.output` of a parent whose output has a schema. A name that has a hyphen or starts with a digit goes
+  between brackets, as in `step["img-to-3d"].output["file-name"]`; a name made only of digits cannot be read. A false
+  condition makes the step `Skipped`, with the steps that need it.
 - [`join`](spec.md#workflowspecsteps) `all`, the default, skips the step unless every parent succeeded; `any` waits for
   every parent, then runs on the outputs of those that succeeded.
 
 funcd checks each condition against the contracts before the Workflow is Ready: one that reads a missing field, uses
-another type, or reads a built-in step's output leaves it `Pending` with `WhenTypeError`.
+another type, or reads a built-in step's output leaves it `Pending` with `WhenTypeError`. So does one that reads a field
+that may be absent: an optional field, or an `input` field that the first step's `params` set. Give the field a default
+in its schema, or test it and put all the rest in parentheses, as in
+`input.day !== undefined && (input.n > 1 && input.day === "mon")`. With `join: any`, a parent's whole output may be
+absent: test `step.<name>.output` itself in the same way, since a default of its fields does not help.
 
 ### TypeScript
 
@@ -248,14 +253,15 @@ from its first step. funcd deletes an ended run after `workflow.retention`, 720 
 Read a Workflow with `funcdctl get workflow <name> -n <namespace> -o json`, and a run with
 `funcdctl workflow describe <run>`; [`funcdctl workflow runs`](../../tools/funcdctl/spec.md#funcdctl-workflow-runs)
 lists a namespace's runs, newest first. Before a Workflow is Ready, funcd checks every **edge**, from a step's output
-to the next step's input: each required field must come from its parents or `params`, with the same type. A failed
+to the next step's input: each required field must come from its parents or `params`, with the same type. The run input
+gives the first step's required fields, except those that its `params` set. A failed
 check sets `SchemaMismatch` to `True`, and the message names the step and the field.
 
 | Object and phase | Reason | Meaning |
 | --- | --- | --- |
 | Workflow `Ready` | `EdgesTypeChecked` | Every check passed, and runs can start. |
 | Workflow `Pending` | `EdgeTypeMismatch` | An edge does not match: a step's required field is missing from its parents and `params`, or has another type. |
-| Workflow `Pending` | `WhenTypeError` | A `when` condition reads a field that a parent's output does not have, uses a field as a value of another type, or reads a built-in step's output. |
+| Workflow `Pending` | `WhenTypeError` | A `when` condition reads a field that a parent's output does not have, reads a field that may be absent without testing it first, uses a field as a value of another type, or reads a built-in step's output. |
 | Workflow `Pending` | `WorkflowCycle` | The Workflow reaches itself through workflow steps. |
 | Workflow `Pending` | `StoreNotOwned`, or `KVStoreNotOwned` for a KV store | A store that the Workflow defines by name belongs to another object. |
 | Workflow with no phase, or `Pending` | `ArtifactNotReady`, after an edit | A step's image has not reached its registry, or a child Workflow is missing or not Ready. On a first apply the Workflow has no phase and no `Ready` condition while it waits. A Workflow that was Ready and is then edited is `Pending` with this reason. funcd checks again every `workflow.artifactPollInterval`, 5 seconds by default, and the runs wait. |

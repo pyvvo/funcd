@@ -89,7 +89,7 @@ func (PoolingMode) Schema(huma.Registry) *huma.Schema {
 // (Workflow runs a child workflow, F70), plus the orchestration fields common to every kind (ADR-0096).
 type WorkflowStep struct {
 	// Name is the step's name; a DNS-1123 label, unique within the workflow.
-	Name ObjectName `json:"name" doc:"The step's name, unique among the steps. dependsOn, onFailure, store owners and step.<name>.output in expressions refer to the step by it, and an image step's Function is named <workflow>-<step>."`
+	Name ObjectName `json:"name" doc:"The step's name, unique among the steps. dependsOn, onFailure and store owners refer to the step by it. So do expressions, as step.<name>.output, or step[\"<name>\"].output when it has a hyphen or starts with a digit; they cannot read a name made only of digits. An image step's Function is named <workflow>-<step>."`
 	// Function is a dispatched step: an owned image (materialized) or a ref to an existing Function.
 	Function *FunctionStep `json:"function,omitempty" doc:"A step that calls a Function: one funcd creates from an image for this step, or an existing one by ref. Exactly one of function, builtin and workflow."`
 	// Builtin is an engine-native step (wait / pass) — run in-process, never dispatched.

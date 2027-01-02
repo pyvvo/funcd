@@ -2,6 +2,8 @@
 
 - **Status**: Implemented
 - **Superseded in part by**: [ADR-0166](0166-workflow-branch-and-void-typing.md) (2026-10-05) — The guard rule: guard on X exempts paths that equal or extend X.
+- **Amended in place**: 2027-01-02, by the decider on [#1677](https://github.com/pyvvo/funcd/issues/1677): a string
+  between brackets names a member, `step["a-b"]`, in *The admitted subset*
 - **Date**: 2026-07-05 (implemented 2026-07-05 → `internal/expr` on goja, review passed: 17/17 scenarios, lint clean, goja sole new dep. Accepted 2026-07-05; judged twice — 1 Blocker + 3 Majors folded: the guard rule, scalar-only equality + scalar-item membership, root longest-first matching, scenario count. **In-place update 2026-07-05 (process bypass, decider-authorized):** the engine is now **goja** (`github.com/dop251/goja`, pure-Go ECMAScript) with **native JavaScript syntax** instead of a hand-rolled `${{ … }}` postfix grammar. A bench (`bench/expr-engine`, RESULTS.md) drove this: goja beats the hand-rolled evaluator on parse/cold/warm/throughput, native operators are 2.5× faster than injected methods, and `exists()` **cannot** be a method on an absent field (`TypeError`) — so the guard is native `!== undefined`. The differentiator is preserved: funcd keeps a **type-checker over goja's public parser AST** (`goja/parser`), so a bad condition still fails at **reconcile**, not runtime. The public Go contract (`Mode`/`Field`/`Resolver`/`Parse`/`Check`/`Roots`/`Eval`/`EvalBool`) is unchanged — only the grammar and the internals change. The prior hand-rolled `internal/expr` implementation is superseded in place and re-implemented on goja.)
 - **Deciders**: green-0-rabbit
 - **Tags**: expression, templating, contracts, workflow, sensor
@@ -92,7 +94,7 @@ as globals.
   **Condition mode** requires a boolean-typed expression (`&&`, `||`, `!`, comparisons) — a bare
   reference is a Check error even if boolean-typed (`${{ input.publish }}` → use
   `${{ input.publish === true }}`), so a condition is always an explicit predicate.
-- **Root matching**: goja parses `step.stats.output.rows` as a member chain; Check matches the
+- **Root matching** (by whole names, so a dot inside brackets never joins two of them, amended 2027-01-02): goja parses `step.stats.output.rows` as a member chain; Check matches the
   leading identifiers **longest-first** against the roots the Resolver declares (root
   `step.stats.output`, path `rows`). `Roots()` and the `docs` map are keyed by the matched root.
 
@@ -100,7 +102,7 @@ as globals.
 
 | Category | Allowed | Result |
 |---|---|---|
-| references | member access `a.b.c`, index `a[0]`, roots only from the Resolver | the field's type |
+| references | member access `a.b.c`, or `a["b-c"]` with a literal name, which reads what `a.b-c` cannot name (amended 2027-01-02), index `a[0]`, roots only from the Resolver | the field's type |
 | comparison | `===` `!==` (same-type scalars) · `<` `<=` `>` `>=` (numbers) | boolean |
 | membership | `["a","b"].includes(x)` (scalar-item array literal or ref, type-matching `x`) | boolean |
 | logic | `&&` `||` `!` — **operands must be boolean** (no truthiness) | boolean |
@@ -108,7 +110,7 @@ as globals.
 | arithmetic | `+` `-` `*` `/` (numbers; `/` by a literal `0` rejected at Check) | number |
 | string ops | `+` (concat), `.toUpperCase()` `.toLowerCase()` `.trim()` `.length` `.slice(a,b)` `.replaceAll(a,b)` `.startsWith(s)` `.endsWith(s)` `.includes(s)` | string / integer / boolean |
 | array ops | `.length` · `.includes(x)` · `.reduce((a,b)=>a+b,0)` **not allowed** (arrow funcs banned); use whitelisted `sum(arr)` helper | integer / boolean |
-| **rejected** | `==` `!=` (coercing), assignment, `for`/`while`, function/arrow expressions, `new`, `this`, any identifier not a declared root, member access on a non-object/array | Check error |
+| **rejected** | `==` `!=` (coercing), assignment, `for`/`while`, function/arrow expressions, `new`, `this`, any identifier not a declared root, member access on a non-object/array, a computed name `a[b]` or a string of digits `a["0"]` between brackets (amended 2027-01-02) | Check error |
 
 Type rules mirror the prior tier tables: comparisons need numbers on both sides, `===` needs
 same-type scalars, `&&`/`||` need booleans, `.includes` element type must match the array's
