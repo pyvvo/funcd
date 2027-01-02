@@ -124,7 +124,7 @@ func (j *JobReconciler) pass(ctx context.Context, job *v1.Job) (time.Duration, e
 	if env.gate != nil {
 		return notReady(job, *env.gate), nil
 	}
-	c, g, err := j.contract(ctx, job, pinned)
+	c, g, err := j.contract(ctx, job.Spec.Image, pinned)
 	if err != nil {
 		return 0, err
 	}
@@ -148,17 +148,17 @@ func notReady(job *v1.Job, g gateFailure) time.Duration {
 	return g.requeue
 }
 
-// contract reads the contract that job's image at digest delivers into the shape of status.contract, and holds job with
+// contract reads the contract that a Job's image at digest delivers into the shape of status.contract, and holds the Job with
 // ContractInvalid when it does not compile, as a Function's revision is held (ADR-0303 Decision 3), and with
 // ContractMissing when it carries none and artifacts carry their contracts, as a cloudevent Function is held (#1084;
 // ADR-0347 Decision 2 as the decider amended it on #1015). Where they do not, as under funcdctl dev's file artifacts,
 // an image with none leaves it nil, as it leaves a Function unchecked.
-func (j *JobReconciler) contract(ctx context.Context, job *v1.Job, digest string) (*v1.WorkflowContract, *gateFailure, error) {
+func (j *JobReconciler) contract(ctx context.Context, image, digest string) (*v1.WorkflowContract, *gateFailure, error) {
 	r := j.r
 	if r.inspector == nil {
 		return nil, nil, nil
 	}
-	blob, err := r.inspector.Inspect(ctx, job.Spec.Image, digest)
+	blob, err := r.inspector.Inspect(ctx, image, digest)
 	switch {
 	case fault.KindOf(err) == fault.NotFound && r.requiresContract():
 		msg := "artifact " + digest + " carries no I/O contract; a Job needs one, as a cloudevent Function does (ADR-0347 Decision 2)"
@@ -166,7 +166,7 @@ func (j *JobReconciler) contract(ctx context.Context, job *v1.Job, digest string
 	case fault.KindOf(err) == fault.NotFound:
 		return nil, nil, nil
 	case err != nil:
-		return nil, nil, fault.Wrapf(err, fault.KindOf(err), "function.jobContract", "read the contract of %s@%s", job.Spec.Image, digest)
+		return nil, nil, fault.Wrapf(err, fault.KindOf(err), "function.jobContract", "read the contract of %s@%s", image, digest)
 	}
 	var c v1.WorkflowContract
 	if uerr := json.Unmarshal(blob, &c); uerr != nil {

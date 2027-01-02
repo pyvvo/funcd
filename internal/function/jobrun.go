@@ -533,11 +533,11 @@ func (j *JobRunReconciler) slotFor(ctx context.Context, run *v1.JobRun) (string,
 }
 
 // inputOff is how run's input breaks the input schema of the revision it pins, "" when it does not (ADR-0347 Decision
-// 4). The Job's status.contract is its current revision's; a pin of another revision reads that one's.
+// 4). The Job's status.contract is its current revision's; a pin of another revision reads that one's, from its own image.
 func (j *JobRunReconciler) inputOff(ctx context.Context, run *v1.JobRun, job *v1.Job, rev *v1.Revision) (string, error) {
 	c := job.Status.Contract
 	if rev.Name != job.Status.CurrentRevision {
-		read, g, err := j.r.Jobs().contract(ctx, job, rev.Spec.ImageDigest)
+		read, g, err := j.r.Jobs().contract(ctx, rev.Spec.Image, rev.Spec.ImageDigest)
 		if err != nil {
 			return "", err
 		}

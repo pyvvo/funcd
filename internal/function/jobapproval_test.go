@@ -77,6 +77,30 @@ func TestJobRunPreviewsThenRunsTheApproval(t *testing.T) {
 	requireRun(t, h.getRun(t, "tofu-a"), v1.JobRunSucceeded, "")
 }
 
+// ADR-0347 Decision 4: an approved run's input is checked against the contract of the revision it pinned, read from that
+// revision's image, whatever image its Job has by then (#1673).
+func TestIssue1673_AnApprovedRunIsCheckedAgainstItsOwnContract(t *testing.T) {
+	t.Parallel()
+	h := newRunHarness(t, 4)
+	h.inspector.byImage = map[string][]byte{
+		"oci://example/tofu:v1":  []byte(`{"input":{"type":"object","required":["op"]}}`),
+		"oci://elsewhere/tofu:1": []byte(`{"input":{"type":"object","required":["month"]}}`),
+	}
+	h.readyJob(t, "tofu", noBypass)
+	h.run(t, "tofu-a", "tofu", `{"op":"plan"}`, nil)
+	h.reconcileRun(t, "tofu-a")
+	awaiting := h.previewRun(t, "tofu-a", `{"summary":"2 to add"}`)
+
+	h.editJob(t, "tofu", func(s *v1.JobSpec) { s.Image = "oci://elsewhere/tofu:1" })
+	h.reconcileJob(t, "tofu")
+	require.Equal(t, v1.ObjectName("tofu-v2"), h.getJob(t, "tofu").Status.CurrentRevision)
+	h.approve(t, "tofu-a", awaiting.Status.Preview.Digest)
+	h.reconcileRun(t, "tofu-a")
+	run := h.getRun(t, "tofu-a")
+	require.Equal(t, v1.JobRunRunning, run.Status.Phase, "%+v", run.Status.Conditions)
+	require.Equal(t, v1.ObjectName("tofu-v1"), run.Status.JobRevision)
+}
+
 // ADR-0348 Decision 1: a run of a Job with approval.bypass calls no preview and runs at once.
 func TestJobRunBypassRunsAtOnce(t *testing.T) {
 	t.Parallel()

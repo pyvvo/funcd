@@ -16,14 +16,18 @@ import (
 
 const jobDigest = "sha256:" + "1111111111111111111111111111111111111111111111111111111111111111"
 
-// fakeInspector serves one contract blob for every image; nil blob is an image with none.
+// fakeInspector serves one contract blob for every image that byImage does not name; nil blob is an image with none.
 type fakeInspector struct {
-	blob   []byte
-	digest string
+	blob    []byte
+	byImage map[string][]byte
+	digest  string
 }
 
-func (f *fakeInspector) Inspect(_ context.Context, _, digest string) ([]byte, error) {
+func (f *fakeInspector) Inspect(_ context.Context, image, digest string) ([]byte, error) {
 	f.digest = digest
+	if b, ok := f.byImage[image]; ok {
+		return b, nil
+	}
 	if f.blob == nil {
 		return nil, fault.NotFoundf("test", "the image carries no contract")
 	}
