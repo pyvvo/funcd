@@ -109,8 +109,8 @@ unless `--allow-drift`. Press Ctrl-C in the first terminal to stop.
 By default, a step runs once all its parents have succeeded.
 
 - [`when.condition`](spec.md#workflowspecstepswhen) is a JavaScript expression between `${{` and `}}` over `input` and
-  `step.<name>.output` of a parent whose output has a schema. A false condition makes the step `Skipped`, with the
-  steps that need it.
+  `step.<name>.output` of a parent whose output has a schema. A name with a hyphen goes between brackets, as in
+  `step["img-to-3d"].output["file-name"]`. A false condition makes the step `Skipped`, with the steps that need it.
 - [`join`](spec.md#workflowspecsteps) `all`, the default, skips the step unless every parent succeeded; `any` waits for
   every parent, then runs on the outputs of those that succeeded.
 
@@ -248,7 +248,8 @@ from its first step. funcd deletes an ended run after `workflow.retention`, 720 
 Read a Workflow with `funcdctl get workflow <name> -n <namespace> -o json`, and a run with
 `funcdctl workflow describe <run>`; [`funcdctl workflow runs`](../../tools/funcdctl/spec.md#funcdctl-workflow-runs)
 lists a namespace's runs, newest first. Before a Workflow is Ready, funcd checks every **edge**, from a step's output
-to the next step's input: each required field must come from its parents or `params`, with the same type. A failed
+to the next step's input: each required field must come from its parents or `params`, with the same type. The run input
+gives the first step's required fields, except those that its `params` set. A failed
 check sets `SchemaMismatch` to `True`, and the message names the step and the field.
 
 | Object and phase | Reason | Meaning |

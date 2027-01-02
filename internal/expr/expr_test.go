@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -738,4 +739,74 @@ func TestEvalAbsentRootIsUndefined(t *testing.T) {
 		}
 	}
 	mustFailCheck(t, `${{ step.lo.output.v > 0 }}`, Condition, r)
+}
+
+// A string between brackets names a member, as `a["b"]` does in JavaScript, so a step or a field whose name has a hyphen
+// can be read (ADR-0095, amended 2027-01-02): it is typed, guarded and defaulted as `a.b` is.
+func TestIssue1677_BracketNames(t *testing.T) {
+	r := NewSchemaResolver(map[string]json.RawMessage{
+		"step.img-to-3d.output": json.RawMessage(`{"type":"object","required":["n","file-name","tags"],"properties":{
+			"n":{"type":"integer"},"file-name":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},
+			"max-size":{"type":"integer"},"with-default":{"type":"integer","default":7},
+			"deep":{"type":"object","properties":{"a.b":{"type":"integer"}}}}}`),
+		"step.skipped-one.output": json.RawMessage(`{"type":"object","required":["n"],"properties":{"n":{"type":"integer"}}}`),
+	}, map[string]bool{"step.skipped-one.output": true})
+	d := docs("step.img-to-3d.output", `{"n":3,"file-name":"a.glb","tags":["x","y"]}`)
+	for src, want := range map[string]bool{
+		`${{ step["img-to-3d"].output.n === 3 }}`:                                                               true,
+		`${{ step['img-to-3d']["output"]["n"] > 3 }}`:                                                           false,
+		`${{ step["img-to-3d"].output["file-name"].endsWith(".glb") }}`:                                         true,
+		`${{ step["img-to-3d"].output["file-name"].length === 5 }}`:                                             true,
+		`${{ step["img-to-3d"].output["file-name"]["length"] === 5 }}`:                                          true,
+		`${{ step["img-to-3d"].output.tags["length"] === 2 }}`:                                                  true,
+		`${{ step["img-to-3d"].output.tags[1] === "y" }}`:                                                       true,
+		`${{ step["img-to-3d"].output["with-default"] === 7 }}`:                                                 true,
+		`${{ step["img-to-3d"].output["max-size"] !== undefined && step["img-to-3d"].output["max-size"] > 1 }}`: false,
+		`${{ step["skipped-one"].output !== undefined && step["skipped-one"].output.n > 1 }}`:                   false,
+	} {
+		got, err := mustCheck(t, src, Condition, r).EvalBool(d)
+		if err != nil || got != want {
+			t.Errorf("%s = %v, %v; want %v", src, got, err, want)
+		}
+	}
+	for src, says := range map[string]string{
+		`${{ step["img-to-3d"].output.missing > 1 }}`:                                  `unknown field "missing"`,
+		`${{ step["img-to-3d"].output["file-name"] > 1 }}`:                             "string",
+		`${{ step["img-to-3d"].output["max-size"] > 1 }}`:                              "must declare a default",
+		`${{ step["skipped-one"].output.n > 1 }}`:                                      `step["skipped-one"].output !== undefined`,
+		`${{ step["other"].output.n > 1 }}`:                                            "not rooted",
+		`${{ step["img-to-3d.output"].n > 1 }}`:                                        "not rooted",
+		`${{ step["img-to-3d"].output.tags["1"] === "y" }}`:                            "unsupported reference",
+		`${{ step["img-to-3d"].output[step["img-to-3d"].output["file-name"]] === 1 }}`: "unsupported reference",
+	} {
+		e, err := Parse(src, Condition)
+		if err != nil {
+			t.Fatalf("Parse(%q): %v", src, err)
+		}
+		if err := e.Check(r); err == nil || !strings.Contains(err.Error(), says) {
+			t.Errorf("%s: %v; want it to say %s", src, err, says)
+		}
+	}
+	if got := mustParse(t, `${{ step["a-b"].output.n > input["c-d"] }}`).Idents(); !slices.Equal(got, []string{"step", "input"}) {
+		t.Errorf("the documents it reads: %v", got)
+	}
+}
+
+// Two names that differ only by where their dots stand keep a default each.
+func TestIssue1677_ADottedNameKeepsItsOwnDefault(t *testing.T) {
+	r := NewSchemaResolver(map[string]json.RawMessage{"input": json.RawMessage(`{"type":"object","properties":{
+		"a.b":{"type":"integer","default":1},"a":{"type":"object","required":["b"],"properties":{"b":{"type":"integer","default":2}}}}}`)}, nil)
+	got, err := mustCheck(t, `${{ input["a.b"] === 1 && input.a.b === 2 }}`, Condition, r).EvalBool(docs("input", `{}`))
+	if err != nil || !got {
+		t.Errorf("got %v, %v", got, err)
+	}
+}
+
+func mustParse(t *testing.T, src string) *Expr {
+	t.Helper()
+	e, err := Parse(src, Condition)
+	if err != nil {
+		t.Fatalf("Parse(%q): %v", src, err)
+	}
+	return e
 }

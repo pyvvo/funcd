@@ -1,7 +1,9 @@
 package expr
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/dop251/goja/ast"
@@ -109,6 +111,11 @@ func check(node ast.Expression, ctx checkCtx) (typ, error) {
 		}
 		return checkReference(node, ctx)
 	case *ast.BracketExpression:
+		if name, ok := bracketName(n); ok && name == "length" { // x["length"] is x.length
+			if lt, err := check(n.Left, ctx); err == nil && (lt.k == kindString || lt.k == kindArray) {
+				return typ{k: kindInteger}, nil
+			}
+		}
 		return checkReference(node, ctx)
 	case *ast.Identifier:
 		if n.Name.String() == "undefined" {
@@ -491,10 +498,10 @@ func guardedOptionalRoot(node ast.Expression, segs []refSeg, rootLen int, ctx ch
 		return nil, nil
 	}
 	root := identsOf(segs[:rootLen])
-	name := strings.Join(root, ".")
-	if f, err := ctx.r.Resolve(name, nil); err != nil || f.Required || f.HasDefault {
+	if f, err := ctx.r.Resolve(strings.Join(root, "."), nil); err != nil || f.Required || f.HasDefault {
 		return nil, nil
 	}
+	name := segString(segs[:rootLen])
 	if !ctx.guarded(root) {
 		return nil, fault.Invalidf(checkOp, "%q reads %q, which may be absent: guard it as `%s !== undefined && (…)` (position %d)", segString(segs), name, name, pos(node))
 	}
@@ -509,8 +516,19 @@ type refSeg struct {
 	isIndex bool
 }
 
-// flattenRef turns a member/index chain (Identifier / DotExpression / numeric
-// BracketExpression) into ordered segments; ok is false for anything else.
+// bracketName is the member that `x["name"]` names, as `x.name` does (ADR-0095, amended 2027-01-02). A string of digits
+// names none: on an array it reads an element, which `x[0]` does.
+func bracketName(n *ast.BracketExpression) (string, bool) {
+	lit, ok := n.Member.(*ast.StringLiteral)
+	if !ok {
+		return "", false
+	}
+	name := lit.Value.String()
+	return name, strings.Trim(name, "0123456789") != ""
+}
+
+// flattenRef turns a member/index chain (Identifier / DotExpression / BracketExpression with a name or a
+// number) into ordered segments; ok is false for anything else.
 func flattenRef(node ast.Expression) ([]refSeg, bool) {
 	switch n := node.(type) {
 	case *ast.Identifier:
@@ -526,6 +544,9 @@ func flattenRef(node ast.Expression) ([]refSeg, bool) {
 		if !ok {
 			return nil, false
 		}
+		if name, ok := bracketName(n); ok {
+			return append(base, refSeg{ident: name}), true
+		}
 		lit, ok := n.Member.(*ast.NumberLiteral)
 		if !ok {
 			return nil, false
@@ -540,20 +561,19 @@ func flattenRef(node ast.Expression) ([]refSeg, bool) {
 	}
 }
 
+// matchRoot is the length of the longest root that segs begins with, 0 for none. It compares name by name: a name between
+// brackets may hold a dot, and is then no two names of a root.
 func matchRoot(segs []refSeg, roots []string) int {
-	maxLen := 0
-	for maxLen < len(segs) && !segs[maxLen].isIndex {
-		maxLen++
-	}
-	for l := maxLen; l >= 1; l-- {
-		candidate := strings.Join(identsOf(segs[:l]), ".")
-		for _, r := range roots {
-			if r == candidate {
-				return l
-			}
+	longest := 0
+	for _, r := range roots {
+		names := strings.Split(r, ".")
+		if len(names) > longest && len(names) <= len(segs) &&
+			!slices.ContainsFunc(segs[:len(names)], func(s refSeg) bool { return s.isIndex }) &&
+			slices.Equal(names, identsOf(segs[:len(names)])) {
+			longest = len(names)
 		}
 	}
-	return 0
+	return longest
 }
 
 // undefinedOperand returns the non-undefined operand of a strict (in)equality when
@@ -664,11 +684,19 @@ func identsOf(segs []refSeg) []string {
 	return out
 }
 
+// identifier is a name that JavaScript reads after a dot.
+var identifier = regexp.MustCompile(`^[\p{L}_$][\p{L}\p{N}_$]*$`)
+
+// segString is segs as an expression writes them: a name that is no identifier goes between brackets.
 func segString(segs []refSeg) string {
 	var b strings.Builder
 	for i, s := range segs {
 		if s.isIndex {
 			b.WriteString("[…]")
+			continue
+		}
+		if !identifier.MatchString(s.ident) {
+			b.WriteString("[" + strconv.Quote(s.ident) + "]")
 			continue
 		}
 		if i > 0 {

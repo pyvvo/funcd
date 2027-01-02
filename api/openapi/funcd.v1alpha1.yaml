@@ -8544,7 +8544,7 @@ components:
             - any
           type: string
         name:
-          description: The step's name, unique among the steps. dependsOn, onFailure, store owners and step.<name>.output in expressions refer to the step by it, and an image step's Function is named <workflow>-<step>.
+          description: The step's name, unique among the steps. dependsOn, onFailure, store owners and step.<name>.output in expressions, step["<name>"].output when it has a hyphen, refer to the step by it, and an image step's Function is named <workflow>-<step>.
           maxLength: 63
           minLength: 1
           pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
