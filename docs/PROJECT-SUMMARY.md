@@ -115,7 +115,7 @@ controller** runs **one reconcile loop per kind** to drive *actual state → des
 - A standalone `Function`, `Workflow` or `Site` is for fast iteration on something that carries no release version.
   funcd stamps an immutable `Revision` per change of a Function and pins a Site's bundle by digest, but nothing groups
   parts into one versioned release, runs hooks around an upgrade, or rolls several parts back together. `funcdctl dev`
-  runs a folder of them, its Functions and Workflow steps from local builds with reload on save (ADR-0247).
+  runs a folder of them, its Functions, Jobs and Workflow steps from local builds with reload on save (ADR-0247).
 - Anything an author or an agent wants versioned, with a lifecycle, goes straight into an **App**, the only resource
   built for it:
   - a template pushed to an OCI registry under its version, then rendered and deployed from there (ADR-0217, ADR-0218);

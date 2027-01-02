@@ -951,7 +951,7 @@ func (s *devAppSession) inputsStamp() (string, error) {
 
 // platformFolder is the devFolder devPlatformOptions reads for app: the template directory, the --apply documents and
 // a Lake per lakes entry (which wire the SQL engine and name the lakes served at start, as in folder mode, Decision 5),
-// a Function per function part and per step that dev built, and the build of each Job part (which pick the shims).
+// a Function per function part and per step that dev built, and a Job per Job part (whose builds pick the shims).
 func (s *devAppSession) platformFolder(app *v1.App, docs []v1.Object) *devFolder {
 	byDigest := map[string]*devImage{}
 	for _, img := range s.images {
@@ -981,7 +981,9 @@ func (s *devAppSession) platformFolder(app *v1.App, docs []v1.Object) *devFolder
 	}
 	for _, part := range app.Spec.Jobs {
 		if img := imageOf(part.Image); img != nil && part.Ref == "" {
-			f.jobs = append(f.jobs, img.build)
+			job := &v1.Job{Spec: part.JobSpec}
+			job.Name = part.Name
+			f.jobs = append(f.jobs, &devJob{job: job, build: img.build})
 		}
 	}
 	for _, w := range app.Spec.Workflows {

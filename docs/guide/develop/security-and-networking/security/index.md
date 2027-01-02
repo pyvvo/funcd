@@ -271,7 +271,7 @@ its message starts with `manifest is invalid (<kind> "<name>")`:
 | Error | Action |
 | --- | --- |
 | `no node interpreter found for the node handler` | `funcdctl dev` found no Node.js for the example's Function. Put Node.js on the `PATH`, or set `FUNCD_NODE` to the path of `node`. With Docker or nerdctl, `funcdctl dev --containers` needs no Node.js. |
-| `<folder> holds no Function or Workflow image step to run` | `funcdctl dev` does not start on a folder of Identities and grants alone. Start an example that holds a Function, and apply them to it, as the first example does. |
+| `<folder> holds no Function, Job or Workflow image step to run` | `funcdctl dev` does not start on a folder of Identities and grants alone. Start an example that holds a Function, and apply them to it, as the first example does. |
 | `<file>: <kind> "<name>" is in namespace "<namespace>"; funcdctl dev runs namespace default only` | Remove `metadata.namespace` from the object, set it to `default`, or apply the file to a funcd server. |
 | `spec.type must be "external" (got "<type>")` | Set the Identity's `type` to `external`. |
 | `spec.actions must list at least one action` | List an action in the Role's `actions`. |
@@ -285,9 +285,9 @@ its message starts with `manifest is invalid (<kind> "<name>")`:
 - It runs the namespace `default` only.
 - It always runs the S3 gateway; a server runs it only with
   [`s3gateway.enabled: true`](../../running-funcd/spec.md#funcdconfigyaml), at `127.0.0.1:9000` by default.
-- It gives each Function the Role `dev-blob-writer`, `s3::write` on the namespace, so a local write can fail once
+- It gives each Function and Job the Role `dev-blob-writer`, `s3::write` on the namespace, so a local write can fail once
   deployed; a Policy's `forbid` still applies.
-- It needs a Function or a Workflow image step in its folder.
+- It needs a Function, a Job or a Workflow image step in its folder.
 - Its edge has no authenticator.
 
 Each run issues a new secret; with [`--persist`](../../tools/funcdctl/spec.md#funcdctl-dev), credentials are kept,

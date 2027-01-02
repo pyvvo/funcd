@@ -138,13 +138,13 @@ A browser checks the index and `config.json` again at each load, as it does `rob
 | Error | Action |
 | --- | --- |
 | `no runtime found on PATH` | Add Node.js or Python 3.12 or later as `python3` to the `PATH`, or set `FUNCD_NODE` or `FUNCD_PYTHON`. With Docker or nerdctl, `funcdctl dev --containers` needs neither. |
-| The folder `holds no Function or Workflow image step to run`. | Use an App template with `--build` for a Site-only example. |
+| The folder `holds no Function, Job or Workflow image step to run`. | Use an App template with `--build` for a Site-only example. |
 
 ## Run it locally
 
 For an App template, `funcdctl dev` packs the folder named by `--build` and redeploys when its files change. Set `dev.liveReload: true` in `funcdctl.config.yaml` to reload open pages after each build.
 
-Outside an App template, the folder must also contain a Function or Workflow image step. The Site's image must already be available; `funcdctl dev` does not pack it. Local development runs only the `default` namespace.
+Outside an App template, the folder must also contain a Function, a Job or a Workflow image step. The Site's image must already be available; `funcdctl dev` does not pack it. Local development runs only the `default` namespace.
 
 Without `--persist`, the Bucket's data is lost when the command stops. With `--persist`, it stays in `.funcd-dev`, or the folder named by `--persist-to`. Delete that folder after stopping the command to clear all local platform data.
 

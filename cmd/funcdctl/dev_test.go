@@ -362,13 +362,14 @@ func TestScenarioDevReloadResources(t *testing.T) {
 	}, 20*time.Second, 100*time.Millisecond, "the added table is applied and the removed ConfigMap pruned")
 }
 
-// scenario: dev-writer-grant — dev provisions the write-only dev-blob-writer Role and one RolesAssignment per Function
-// and step it runs (ADR-0128 Decision 2, as amended), admission-valid, so the developer writes an ownerless prefix
+// scenario: dev-writer-grant — dev provisions the write-only dev-blob-writer Role and one RolesAssignment per Function,
+// step and Job it runs (ADR-0128 Decision 2, as amended), admission-valid, so the developer writes an ownerless prefix
 // through the real forbid (TestScenarioDevInspectBlobViaS3 writes one live), while reads stay binding-gated.
 func TestScenarioDevWriterGrant(t *testing.T) {
 	t.Parallel()
-	objs := writerGrants([]string{"ingest", "orders-score"})
-	require.Len(t, objs, 3)
+	long := strings.Repeat("a", 62)
+	objs := writerGrants([]string{"ingest", "orders-score", long + "a"}, []string{"ingest", long + "a", long + "b"})
+	require.Len(t, objs, 7)
 	role := objs[0].(*v1.Role)
 	require.NoError(t, role.Validate())
 	require.Equal(t, []string{"s3::write"}, role.Spec.Actions, "write only — reads NOT widened")
@@ -380,6 +381,14 @@ func TestScenarioDevWriterGrant(t *testing.T) {
 		require.Equal(t, v1.RoleRef{Kind: v1.RoleRefKindRole, Name: "dev-blob-writer"}, ra.Spec.Assignments[0].RoleRef)
 		require.Equal(t, &v1.ScopeRef{Kind: v1.ScopeKindNamespace}, ra.Spec.Assignments[0].Scope)
 	}
+	job := objs[4].(*v1.RolesAssignment)
+	require.NoError(t, job.Validate())
+	require.Equal(t, v1.ObjectName("dev-blob-job-writer-ingest"), job.Name, "a Job keeps its own grant beside a Function of its name")
+	require.Equal(t, &v1.PrincipalRef{Kind: v1.PrincipalKindJob, Name: "ingest"}, job.Spec.Principal)
+	for _, obj := range []v1.Object{objs[3], objs[5], objs[6]} {
+		require.NoError(t, obj.(*v1.RolesAssignment).Validate(), "a name of 63 characters gets a grant")
+	}
+	require.NotEqual(t, objs[5].GetName(), objs[6].GetName(), "two long names keep a grant each")
 }
 
 // scenario: dev-egress-not-isolated — `funcdctl dev` does not reproduce egress isolation (process mode has no netns),

@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"path/filepath"
 	"testing"
 
@@ -29,11 +28,7 @@ func shopTemplate(t *testing.T) string {
 func (r *appRun) runJob(t *testing.T, job v1.ObjectName) *v1.JobRun {
 	t.Helper()
 	ctx := context.Background()
-	created, err := r.inst.client.Create(ctx, &v1.JobRun{
-		TypeMeta:   v1.TypeMeta{APIVersion: v1.KindJobRun.GVK().APIVersion(), Kind: v1.KindJobRun},
-		ObjectMeta: v1.ObjectMeta{GenerateName: string(job) + "-", Namespace: devNamespace, ResourceGroup: devResourceGroup},
-		Spec:       v1.JobRunSpec{Job: job, Input: json.RawMessage(`{}`)},
-	})
+	created, err := createRun(r.inst.client, job, `{}`)
 	require.NoError(t, err)
 	var run *v1.JobRun
 	r.eventually(t, func() bool {
