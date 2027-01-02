@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.61.1](https://github.com/pyvvo/funcd/compare/v0.61.0...v0.61.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **funcdctl:** funcdctl dev runs a Job that is outside an App ([31f6e1e](https://github.com/pyvvo/funcd/commit/31f6e1e3d4c854ba50be49288eda79aca24d00ec))
+* **jobs:** an approved run is checked against the contract of the revision it pinned ([31f6e1e](https://github.com/pyvvo/funcd/commit/31f6e1e3d4c854ba50be49288eda79aca24d00ec))
+
 ## [0.61.0](https://github.com/pyvvo/funcd/compare/v0.60.2...v0.61.0) (2027-01-01)
 
 
