@@ -528,17 +528,19 @@ func TestConcatenationIsBoundedBeforeItRuns(t *testing.T) {
 	for range 6 {
 		tree = "(" + tree + " + " + tree + ")"
 	}
-	x := mustCheck(t, "${{ "+tree+".length > 0 }}", Condition, r)
-	x.timeout = time.Minute
-	var before, after runtime.MemStats
-	runtime.ReadMemStats(&before)
-	ok, err := x.EvalBool(in)
-	runtime.ReadMemStats(&after)
-	if err == nil || fault.KindOf(err) != fault.Invalid || !strings.Contains(err.Error(), "characters") {
-		t.Errorf("a concatenation of 64 references: ok=%v err=%v, want a fault.Invalid over the string length limit", ok, err)
-	}
-	if n := after.TotalAlloc - before.TotalAlloc; n > 16<<20 {
-		t.Errorf("allocated %d MiB, want the concatenation refused before it runs", n>>20)
+	for _, length := range []string{".length", `["length"]`} {
+		x := mustCheck(t, "${{ "+tree+length+" > 0 }}", Condition, r)
+		x.timeout = time.Minute
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		ok, err := x.EvalBool(in)
+		runtime.ReadMemStats(&after)
+		if err == nil || fault.KindOf(err) != fault.Invalid || !strings.Contains(err.Error(), "characters") {
+			t.Errorf("the %s of 64 references: ok=%v err=%v, want a fault.Invalid over the string length limit", length, ok, err)
+		}
+		if n := after.TotalAlloc - before.TotalAlloc; n > 16<<20 {
+			t.Errorf("%s: allocated %d MiB, want the concatenation refused before it runs", length, n>>20)
+		}
 	}
 	out, err := mustCheck(t, `${{ input.t + "-" + input.t.toUpperCase() }}`, Select, r).Eval(in)
 	if err != nil || string(out) != `"abc-ABC"` {
@@ -575,6 +577,7 @@ func TestLiteralStringsAreBoundedBeforeTheyRun(t *testing.T) {
 		mode Mode
 	}{
 		{"${{ [" + strings.Repeat("input.s.slice(0, 30000), ", 512) + `""].length > 0 }}`, Condition},
+		{"${{ [" + strings.Repeat("input.s.slice(0, 30000), ", 512) + `""]["length"] > 0 }}`, Condition},
 		{"${{ [" + strings.Repeat("input.s, ", 512) + `""].includes("é") }}`, Condition},
 		{"${{ {" + strings.Join(keys, ", ") + "} }}", Select},
 		{"${{ [" + strings.Repeat(`input.s === "" ? "" : input.s.slice(0, 30000), `, 512) + `""].length > 0 }}`, Condition},

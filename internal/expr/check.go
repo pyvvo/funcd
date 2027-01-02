@@ -102,17 +102,9 @@ func check(node ast.Expression, ctx checkCtx) (typ, error) {
 	switch n := node.(type) {
 	case *ast.CallExpression:
 		return checkCall(n, ctx)
-	case *ast.DotExpression:
-		if n.Identifier.Name.String() == "length" {
-			lt, err := check(n.Left, ctx)
-			if err == nil && (lt.k == kindString || lt.k == kindArray) {
-				return typ{k: kindInteger}, nil
-			}
-		}
-		return checkReference(node, ctx)
-	case *ast.BracketExpression:
-		if name, ok := bracketName(n); ok && name == "length" { // x["length"] is x.length
-			if lt, err := check(n.Left, ctx); err == nil && (lt.k == kindString || lt.k == kindArray) {
+	case *ast.DotExpression, *ast.BracketExpression:
+		if left, name, ok := member(node); ok && name == "length" {
+			if lt, err := check(left, ctx); err == nil && (lt.k == kindString || lt.k == kindArray) {
 				return typ{k: kindInteger}, nil
 			}
 		}
@@ -516,36 +508,38 @@ type refSeg struct {
 	isIndex bool
 }
 
-// bracketName is the member that `x["name"]` names, as `x.name` does (ADR-0095, amended 2027-01-02). A string of digits
+// member is what `x.name` and `x["name"]` read alike: x and the name (ADR-0095, amended 2027-01-02). A string of digits
 // names none: on an array it reads an element, which `x[0]` does.
-func bracketName(n *ast.BracketExpression) (string, bool) {
-	lit, ok := n.Member.(*ast.StringLiteral)
-	if !ok {
-		return "", false
+func member(node ast.Expression) (x ast.Expression, name string, ok bool) {
+	switch n := node.(type) {
+	case *ast.DotExpression:
+		return n.Left, n.Identifier.Name.String(), true
+	case *ast.BracketExpression:
+		if lit, isString := n.Member.(*ast.StringLiteral); isString {
+			name = lit.Value.String()
+			return n.Left, name, strings.Trim(name, "0123456789") != ""
+		}
 	}
-	name := lit.Value.String()
-	return name, strings.Trim(name, "0123456789") != ""
+	return nil, "", false
 }
 
 // flattenRef turns a member/index chain (Identifier / DotExpression / BracketExpression with a name or a
 // number) into ordered segments; ok is false for anything else.
 func flattenRef(node ast.Expression) ([]refSeg, bool) {
-	switch n := node.(type) {
-	case *ast.Identifier:
-		return []refSeg{{ident: n.Name.String()}}, true
-	case *ast.DotExpression:
-		base, ok := flattenRef(n.Left)
+	if left, name, ok := member(node); ok {
+		base, ok := flattenRef(left)
 		if !ok {
 			return nil, false
 		}
-		return append(base, refSeg{ident: n.Identifier.Name.String()}), true
+		return append(base, refSeg{ident: name}), true
+	}
+	switch n := node.(type) {
+	case *ast.Identifier:
+		return []refSeg{{ident: n.Name.String()}}, true
 	case *ast.BracketExpression:
 		base, ok := flattenRef(n.Left)
 		if !ok {
 			return nil, false
-		}
-		if name, ok := bracketName(n); ok {
-			return append(base, refSeg{ident: name}), true
 		}
 		lit, ok := n.Member.(*ast.NumberLiteral)
 		if !ok {

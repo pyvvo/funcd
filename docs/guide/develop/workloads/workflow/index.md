@@ -109,13 +109,17 @@ unless `--allow-drift`. Press Ctrl-C in the first terminal to stop.
 By default, a step runs once all its parents have succeeded.
 
 - [`when.condition`](spec.md#workflowspecstepswhen) is a JavaScript expression between `${{` and `}}` over `input` and
-  `step.<name>.output` of a parent whose output has a schema. A name with a hyphen goes between brackets, as in
-  `step["img-to-3d"].output["file-name"]`. A false condition makes the step `Skipped`, with the steps that need it.
+  `step.<name>.output` of a parent whose output has a schema. A name that has a hyphen or starts with a digit goes
+  between brackets, as in `step["img-to-3d"].output["file-name"]`. A false condition makes the step `Skipped`, with the
+  steps that need it.
 - [`join`](spec.md#workflowspecsteps) `all`, the default, skips the step unless every parent succeeded; `any` waits for
   every parent, then runs on the outputs of those that succeeded.
 
 funcd checks each condition against the contracts before the Workflow is Ready: one that reads a missing field, uses
-another type, or reads a built-in step's output leaves it `Pending` with `WhenTypeError`.
+another type, or reads a built-in step's output leaves it `Pending` with `WhenTypeError`. So does one that reads a field
+that may be absent, unless the field has a default in its schema or the condition tests it first, as in
+`input.day !== undefined && input.day === "mon"`. An optional field may be absent, and so may an `input` field that the
+first step's `params` set.
 
 ### TypeScript
 
@@ -256,7 +260,7 @@ check sets `SchemaMismatch` to `True`, and the message names the step and the fi
 | --- | --- | --- |
 | Workflow `Ready` | `EdgesTypeChecked` | Every check passed, and runs can start. |
 | Workflow `Pending` | `EdgeTypeMismatch` | An edge does not match: a step's required field is missing from its parents and `params`, or has another type. |
-| Workflow `Pending` | `WhenTypeError` | A `when` condition reads a field that a parent's output does not have, uses a field as a value of another type, or reads a built-in step's output. |
+| Workflow `Pending` | `WhenTypeError` | A `when` condition reads a field that a parent's output does not have, reads a field that may be absent without testing it first, uses a field as a value of another type, or reads a built-in step's output. |
 | Workflow `Pending` | `WorkflowCycle` | The Workflow reaches itself through workflow steps. |
 | Workflow `Pending` | `StoreNotOwned`, or `KVStoreNotOwned` for a KV store | A store that the Workflow defines by name belongs to another object. |
 | Workflow with no phase, or `Pending` | `ArtifactNotReady`, after an edit | A step's image has not reached its registry, or a child Workflow is missing or not Ready. On a first apply the Workflow has no phase and no `Ready` condition while it waits. A Workflow that was Ready and is then edited is `Pending` with this reason. funcd checks again every `workflow.artifactPollInterval`, 5 seconds by default, and the runs wait. |

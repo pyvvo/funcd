@@ -253,14 +253,13 @@ func (c *concat) len(x ast.Expression) (float64, bool) {
 				return 0, true
 			}
 		}
-	case *ast.DotExpression:
-		if _, ok := flattenRef(n); !ok { // the length of a computed string
-			c.sub(n.Left)
-			break
+	case *ast.DotExpression, *ast.BracketExpression, *ast.Identifier:
+		if _, ok := flattenRef(x); ok {
+			return c.ref(x)
 		}
-		return c.ref(n)
-	case *ast.BracketExpression, *ast.Identifier:
-		return c.ref(n)
+		if left, _, ok := member(x); ok { // the length of a computed string or of a literal
+			c.sub(left)
+		}
 	}
 	return scalarLen, false
 }

@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -42,4 +43,24 @@ func TestIssue1678_EachFirstStepAnswersForItself(t *testing.T) {
 	c, err := deriveWorkflowContract(rs, map[v1.ObjectName]v1.WorkflowContract{"x": needsID, "y": needsID})
 	require.NoError(t, err)
 	require.Equal(t, []string{"id"}, v1.ParseSchemaView(c.Input).Required)
+}
+
+// A run may leave out a field that the first step's params set, so a later condition that reads it says what to do then.
+func TestIssue1678_AConditionOnSuchAFieldNeedsAGuard(t *testing.T) {
+	for condition, isReady := range map[string]bool{
+		`${{ input.process === "measure" }}`:                                false,
+		`${{ input.process !== undefined && input.process === "measure" }}`: true,
+	} {
+		first, second := fnStep("first", "oci:a"), fnStep("second", "oci:b", "first")
+		first.Params, second.When = json.RawMessage(`{"process":"measure"}`), &v1.StepWhen{Condition: condition}
+		c := fakeContracts{byImage: map[string]v1.WorkflowContract{
+			"oci:a": {Input: obj(map[string]string{"process": "string"}, "process")},
+			"oci:b": {},
+		}}
+		wf, _ := reconcileWF(t, newStore(t), c, first, second)
+		require.Equal(t, isReady, ready(wf), "%s: %+v", condition, wf.Status.Conditions)
+		if !isReady {
+			require.Contains(t, fmt.Sprint(wf.Status.Conditions), `optional field "input.process" must declare a default or be guarded`)
+		}
+	}
 }
