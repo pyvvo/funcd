@@ -28,6 +28,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"net"
 	"net/netip"
 	"os"
@@ -710,7 +711,7 @@ func runSettled(ctx context.Context, c *sdk.Client, run *v1.JobRun) bool {
 	was, is := stored.Spec, &run.Spec
 	is.Cancel, is.Reject = is.Cancel || was.Cancel, is.Reject || was.Reject
 	is.Approve, is.RejectReason = cmp.Or(is.Approve, was.Approve), cmp.Or(is.RejectReason, was.RejectReason)
-	return reflect.DeepEqual(was, *is)
+	return reflect.DeepEqual(was, *is) && maps.Equal(stored.Tags, run.Tags) && stored.ResourceGroup == run.ResourceGroup
 }
 
 // devSession is the state the boot and each reload share: the folder last applied, the durable layout, the bundle of
@@ -726,7 +727,8 @@ type devSession struct {
 	copyRoot  string                   // where the copies of the steps and of the Jobs live
 	stepDirs  map[v1.ObjectName]string // step → its current copy directory
 	oldSteps  []oldStep
-	jobDirs   map[v1.ObjectName]string // Job → its current copy directory; a Job the boot did not deliver has none
+	bootJobs  map[v1.ObjectName]bool   // the Jobs of the boot, those with no build included; a later one needs a restart
+	jobDirs   map[v1.ObjectName]string // Job → its current copy directory; a Job with no build has none
 	sweepJobs bool                     // whether jobCopies may hold a copy that is no Job's current one
 	started   map[v1.ObjectName]bool   // the Functions and steps the boot started; a later one needs a restart
 	file      *devFileState            // funcdctl.config.yaml, nil without one (ADR-0254 Decision 6)
@@ -749,7 +751,10 @@ func (s *devSession) prepare(op string, inst *devInstance, folder *devFolder, se
 	if boot {
 		s.started = map[v1.ObjectName]bool{}
 		s.stepDirs = map[v1.ObjectName]string{}
-		s.jobDirs = map[v1.ObjectName]string{}
+		s.bootJobs, s.jobDirs = map[v1.ObjectName]bool{}, map[v1.ObjectName]string{}
+		for _, name := range folder.jobNames() {
+			s.bootJobs[v1.ObjectName(name)] = true
+		}
 		s.sweepJobs = true // an earlier --persist session may have left some
 	}
 	skip := map[v1.ObjectName]bool{}
@@ -774,7 +779,7 @@ func (s *devSession) prepare(op string, inst *devInstance, folder *devFolder, se
 			return nil, err
 		}
 	}
-	skipJobs, err := s.deliverJobs(op, inst, folder, boot, logger)
+	skipJobs, err := s.deliverJobs(op, inst, folder, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -858,17 +863,25 @@ func (s *devSession) deliverStep(op string, inst *devInstance, folder *devFolder
 }
 
 // deliverJobs delivers the build of each of folder's Jobs and returns those a reload leaves out, since they were added
-// after boot.
-func (s *devSession) deliverJobs(op string, inst *devInstance, folder *devFolder, boot bool, logger *slog.Logger) (map[v1.ObjectName]bool, error) {
-	skip := map[v1.ObjectName]bool{}
+// after boot. A Job whose build went, as while a build tool writes it again, fails the reload, so the last one keeps
+// running: a Job on an Addon's runtime would else run its image.
+func (s *devSession) deliverJobs(op string, inst *devInstance, folder *devFolder, logger *slog.Logger) (map[v1.ObjectName]bool, error) {
+	skip, built := map[v1.ObjectName]bool{}, map[v1.ObjectName]bool{}
 	for _, j := range folder.jobs {
-		if !boot && s.jobDirs[j.job.Name] == "" {
-			logger.Warn("restart funcdctl dev to run a Job added after it started", "job", j.job.Name)
-			skip[j.job.Name] = true
+		name := j.job.Name
+		built[name] = true
+		if !s.bootJobs[name] {
+			logger.Warn("restart funcdctl dev to run a Job added after it started", "job", name)
+			skip[name] = true
 			continue
 		}
 		if err := s.deliverJob(op, inst, folder, j); err != nil {
 			return nil, err
+		}
+	}
+	for _, name := range folder.jobNames() {
+		if s.jobDirs[v1.ObjectName(name)] != "" && !built[v1.ObjectName(name)] {
+			return nil, fault.NotFoundf(op, "the build of Job %q is gone", name)
 		}
 	}
 	return skip, nil
@@ -950,8 +963,8 @@ func (s *devSession) collectOldSteps(ctx context.Context, c *sdk.Client) {
 }
 
 // collectOldJobs removes each copy of a Job's build, an earlier --persist session's included, that is not the Job's current
-// one and that no Revision names any more: the Job's reconciler keeps a Revision while it is the current one or a run that
-// has not ended pins it (ADR-0347 Decision 2).
+// one and that no stored Job or Revision names any more: the Job's reconciler keeps a Revision while it is the current one
+// or a run that has not ended pins it (ADR-0347 Decision 2).
 func (s *devSession) collectOldJobs(ctx context.Context, c *sdk.Client) {
 	root := cmp.Or(s.copyRoot, s.plan.bundleDir)
 	if !s.sweepJobs || root == "" {
@@ -972,13 +985,18 @@ func (s *devSession) collectOldJobs(ctx context.Context, c *sdk.Client) {
 		s.sweepJobs = false
 		return
 	}
-	revs, err := c.List(ctx, v1.KindRevision, devNamespace)
-	if err != nil {
-		return
-	}
-	for _, obj := range revs {
-		if rev, ok := obj.(*v1.Revision); ok {
-			used[filepath.Base(filepath.Dir(rev.Spec.Image))] = true
+	for _, kind := range []v1.Kind{v1.KindJob, v1.KindRevision} {
+		objs, err := c.List(ctx, kind, devNamespace)
+		if err != nil {
+			return
+		}
+		for _, obj := range objs {
+			switch o := obj.(type) {
+			case *v1.Job:
+				used[filepath.Base(filepath.Dir(o.Spec.Image))] = true
+			case *v1.Revision:
+				used[filepath.Base(filepath.Dir(o.Spec.Image))] = true
+			}
 		}
 	}
 	for _, name := range old {

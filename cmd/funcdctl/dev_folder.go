@@ -203,15 +203,15 @@ func (f *devFolder) resolveBuilds(op string) error {
 	return nil
 }
 
-// resolveJob finds the build of job, a document of file, as a Function's. A Job that names its imageDigest may have none:
-// it keeps its image, which dev pulls by that digest. So does a Job on an Addon's runtime, whose image may be no build of
-// a folder, such as an OpenTofu module, and whose name a Function with a build on another runtime may share.
+// resolveJob finds the build of job, a document of file, as a Function's. A Job on an Addon's runtime may have none, as an
+// OpenTofu module has: it keeps its image, which dev pulls by the Job's imageDigest. A build of its name whose contract
+// names another runtime is a Function's.
 func (f *devFolder) resolveJob(op, file string, job *v1.Job, pyEntries map[string]string) error {
 	python := strings.HasPrefix(string(job.Spec.Runtime), "python")
 	addon := !python && !job.Spec.Runtime.IsNode()
 	b, err := f.resolveBuild(op, string(job.Name), python, pyEntries)
-	none := b.entry == "" && errors.As(err, new(buildMiss)) || addon && err == nil && b.contract.Runtime != job.Spec.Runtime
-	if none && (addon || job.Spec.ImageDigest != "") {
+	none := b.entry == "" && errors.As(err, new(buildMiss)) || err == nil && b.contract.Runtime != job.Spec.Runtime
+	if addon && none {
 		return nil
 	}
 	if err != nil {

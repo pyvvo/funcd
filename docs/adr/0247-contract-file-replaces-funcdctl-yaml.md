@@ -153,8 +153,8 @@ every `funcdctl.yaml` in the four repos. **Out**: an App in dev (#1067); `vite d
    - A Job's build and contract file are found by the Job's name, as a Function's are, and a saved one is copied to a
      new path, as a step's is (Decision 7), so a run keeps the revision it pinned (ADR-0347 Decision 2); the old copy
      goes once no Revision names it. A python Job runs in place, so a run that starts or is approved after a save runs
-     the saved code. A Job that names its `imageDigest`, or that runs on an Addon's runtime, may have no build, as an
-     OpenTofu module has none: it keeps its image, which dev pulls by that digest (amended 2027-01-02).
+     the saved code. A Job on an Addon's runtime may have no build, as an OpenTofu module has none: it keeps its image,
+     which dev pulls by the Job's `imageDigest` (amended 2027-01-02).
    - Dev stops on a Function with no build, naming the paths it looked at, and on a Function whose `runtime` or
      `protocol` differs from its contract file, naming both files.
 7. **Workflow steps run as the materializer builds them**: `<workflow>-<step>` with the step's bindings and the
@@ -167,8 +167,8 @@ every `funcdctl.yaml` in the four repos. **Out**: an App in dev (#1067); `vite d
 8. **Reload.** Dev polls the folder: when a file it read or a build changes, or a file is added or removed, it re-reads
    the documents, re-applies them and prunes what is gone, as a manifest edit does today
    (`cmd/funcdctl/dev_reload.go:184`). A Function, a Job (amended 2027-01-02) or a step added after boot is not
-   started: dev warns that it needs a restart, as today. A JobRun of the folder is created once, after its Job: a
-   reload, or a start under `--persist`, leaves what a person decided on it since, its approval, rejection or cancel,
+   started: dev warns that it needs a restart, as today. A JobRun that the folder names is created once, after its Job:
+   a reload, or a start under `--persist`, leaves what a person decided on it since, its approval, rejection or cancel,
    which are records that no update clears (ADR-0348 Decision 3; amended 2027-01-02).
 9. **Interpreters** come from `FUNCD_NODE` and `FUNCD_PYTHON`, else `node` and `python3` on `PATH`;
    `uv run funcdctl dev .` puts the project's virtualenv first. `--persist` stays.

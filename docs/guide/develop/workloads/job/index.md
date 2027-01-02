@@ -303,8 +303,8 @@ artifact carries no contract and `ContractInvalid` when its contract does not co
   it. A run that waits for its approval keeps the Node.js build that it previewed; a Python handler runs in place, so a
   run approved after a save runs the saved code.
 - A Job added after the start needs a restart.
-- A Job that names its [`imageDigest`](spec.md#jobspec) and has no build in the folder, such as an OpenTofu module's,
-  keeps its `image`, which dev pulls by that digest.
+- A Job on an add-on's runtime with no build in the folder, such as an OpenTofu module, keeps its `image`, which dev
+  pulls by the Job's [`imageDigest`](spec.md#jobspec).
 
 ## Examples
 

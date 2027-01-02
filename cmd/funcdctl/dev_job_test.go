@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -252,27 +253,32 @@ func TestIssue1673_PersistRestartRunsAJob(t *testing.T) {
 	require.FileExists(t, filepath.Join(copies, "mine", "keep.txt"))
 }
 
-// The copy that a Job runs from stays while its Revision is not stamped yet: only a copy that no Job runs from goes.
+// A copy stays while it is a Job's current one, or while a stored Job names it whose Revision is not stamped yet.
 func TestIssue1673_ACopyWaitsForItsRevision(t *testing.T) {
 	t.Parallel()
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, `[]`)
-	}))
-	t.Cleanup(srv.Close)
-	noRevision, err := sdk.New(srv.URL)
-	require.NoError(t, err)
 	root := t.TempDir()
 	at := func(digit string) string {
 		return filepath.Join(root, jobCopies, copyName("report", "sha256:"+strings.Repeat(digit, 64)))
 	}
-	current, old := at("a"), at("b")
-	for _, dir := range []string{current, old} {
+	current, old, stored := at("a"), at("b"), at("c")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		body := `[]`
+		if strings.HasSuffix(r.URL.Path, "/jobs") {
+			body = `[{"apiVersion":"funcd.io/v1alpha1","kind":"Job","metadata":{"name":"report","namespace":"default"},"spec":{"image":"file://` + stored + `/report.mjs"}}]`
+		}
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	noRevision, err := sdk.New(srv.URL)
+	require.NoError(t, err)
+	for _, dir := range []string{current, old, stored} {
 		writeProject(t, dir, map[string]string{"report.mjs": okBuild})
 	}
 	s := &devSession{copyRoot: root, sweepJobs: true, jobDirs: map[v1.ObjectName]string{"report": current}}
 	s.collectOldJobs(context.Background(), noRevision)
 	require.DirExists(t, current)
+	require.DirExists(t, stored)
 	require.NoDirExists(t, old)
 }
 
@@ -335,6 +341,8 @@ func TestIssue1673_AFoldersRunKeepsItsDecision(t *testing.T) {
 	replaceIn(t, filepath.Join(dir, "report.mjs"), "v = 1", "v = 2")
 	waitJob(t, inst, "report", "report-v2")
 	require.Equal(t, v1.JobRunCancelled, waitRun(t, inst, "cancelled", ended).Status.Phase)
+	replaceIn(t, filepath.Join(dir, "b-run.yaml"), "  name: cancelled\n", "  name: cancelled\n  tags:\n    why: too-slow\n")
+	waitRun(t, inst, "cancelled", func(r *v1.JobRun) bool { return r.Tags["why"] == "too-slow" })
 	stop()
 	require.NoError(t, os.Remove(filepath.Join(dir, "b-run.yaml")))
 	inst, _ = startPersist(t, dir, root)
@@ -400,28 +408,19 @@ func TestIssue1673_JobBuildChecks(t *testing.T) {
 	}
 }
 
-// A Job that names its digest, or that runs on an Addon's runtime, may have no build: it keeps its image, which dev pulls
-// by that digest as a server does, and a folder with such a Job alone is not refused. A Function of its name with a
-// build on another runtime changes nothing for it. With a build of its own, it runs from it, and two builds stop dev.
-func TestIssue1673_AJobThatNeedsNoBuild(t *testing.T) {
+// A Job on an Addon's runtime with no build keeps its image, which dev pulls by its digest as a server does, and a folder
+// with such a Job alone is not refused. A Function's build of its name changes nothing for it. With a build of its own, it
+// runs from it, and two builds stop dev. A Node Job needs its build, whatever digest it names.
+func TestIssue1673_AJobOnAnAddonsRuntimeNeedsNoBuild(t *testing.T) {
 	t.Parallel()
 	digest := "  imageDigest: sha256:" + strings.Repeat("a", 64) + "\n"
-	stack := map[string]string{"stack-job.yaml": jobDoc("stack", "opentofu1", "")}
-	for name, tc := range map[string]struct {
-		files map[string]string
-		runs  int
-	}{
-		"an add-on's runtime":          {files: stack},
-		"a digest":                     {files: map[string]string{"stack-job.yaml": jobDoc("stack", "nodejs22", digest)}},
-		"a Function of its name":       {files: merge(stack, nodeFunction("stack", "", okBuild)), runs: 1},
-		"a Function beside its digest": {files: merge(map[string]string{"stack-job.yaml": jobDoc("stack", "opentofu1", digest)}, nodeFunction("stack", "", okBuild)), runs: 1},
-	} {
+	stack := map[string]string{"stack-job.yaml": jobDoc("stack", "opentofu1", digest)}
+	for name, files := range map[string]map[string]string{"alone": stack, "beside a Function of its name": merge(stack, nodeFunction("stack", "", okBuild))} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			folder, err := loadDevFolder("test", devProject(t, tc.files))
+			folder, err := loadDevFolder("test", devProject(t, files))
 			require.NoError(t, err)
 			require.Empty(t, folder.jobs)
-			require.Len(t, folder.builds(), tc.runs)
 			require.Equal(t, []string{"stack"}, folder.jobNames())
 			job := folder.resources[slices.IndexFunc(folder.resources, func(d devDoc) bool { return d.obj.GroupVersionKind().Kind == v1.KindJob })]
 			require.Equal(t, "registry:stack", job.obj.(*v1.Job).Spec.Image)
@@ -434,6 +433,52 @@ func TestIssue1673_AJobThatNeedsNoBuild(t *testing.T) {
 	require.Len(t, folder.jobs, 1)
 	_, err = loadDevFolder("test", devProject(t, merge(built, map[string]string{"dist/stack.mjs": okBuild})))
 	require.ErrorContains(t, err, "two builds")
+	_, err = loadDevFolder("test", devProject(t, map[string]string{"report.yaml": jobDoc("report", "nodejs22", digest)}))
+	require.ErrorContains(t, err, `no build of "report"`)
+}
+
+// A reload that finds a Job's build gone fails and keeps the last copy, though the Job's runtime needs none; a build that a
+// Job of the start gets later is delivered, and a Job added later waits for a restart.
+func TestIssue1673_ABuildThatGoesAndComes(t *testing.T) {
+	t.Parallel()
+	dir := devProject(t, map[string]string{"stack.yaml": jobDoc("stack", "deno2", "")})
+	s := &devSession{images: &devImages{}, copyRoot: t.TempDir()}
+	image := func() (string, error) {
+		folder, err := loadDevFolder("test", dir)
+		require.NoError(t, err)
+		objs, err := s.prepare("test", &devInstance{}, folder, nil, slog.New(slog.DiscardHandler))
+		if err != nil {
+			return "", err
+		}
+		for _, o := range objs {
+			if job, ok := o.(*v1.Job); ok && job.Name == "stack" {
+				return job.Spec.Image, nil
+			}
+		}
+		return "left out", nil
+	}
+	got, err := image()
+	require.NoError(t, err)
+	require.Equal(t, "registry:stack", got, "no build yet")
+
+	build := map[string]string{"stack.mjs": okBuild, "stack.contract.yaml": strings.Replace(permissiveContract, "nodejs22", "deno2", 1)}
+	writeProject(t, dir, build)
+	got, err = image()
+	require.NoError(t, err)
+	require.Equal(t, filepath.Join(s.jobDirs["stack"], "stack.mjs"), strings.TrimPrefix(got, "file://"), "the build that came is delivered")
+
+	require.NoError(t, os.Remove(filepath.Join(dir, "stack.mjs")))
+	_, err = image()
+	require.ErrorContains(t, err, `the build of Job "stack" is gone`)
+	writeProject(t, dir, build)
+	got, err = image()
+	require.NoError(t, err)
+	require.Contains(t, got, "file://")
+
+	delete(s.bootJobs, "stack")
+	got, err = image()
+	require.NoError(t, err)
+	require.Equal(t, "left out", got)
 }
 
 // A Job's SQL database and Lake bindings start dev's engines as a Function's do.
