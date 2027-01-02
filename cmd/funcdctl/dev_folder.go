@@ -20,14 +20,14 @@ import (
 )
 
 // devFolder is what `funcdctl dev [dir]` reads (ADR-0247 Decision 4): the funcd resources of the folder's top-level
-// *.yaml files, the build of each Function and of each Workflow image step (Decision 6), and the stamp of every file it
-// read, which the reload compares (Decision 8).
+// *.yaml files, the build of each Function, of each Job and of each Workflow image step (Decision 6), and the stamp of
+// every file it read, which the reload compares (Decision 8).
 type devFolder struct {
 	dir       string
 	resources []devDoc
 	functions []*devFunction
 	steps     []*devStep
-	jobs      []devBuild        // an App's Job parts' builds (ADR-0350 Decision 6); the App reconciler writes the Jobs
+	jobs      []*devJob         // the Jobs that run from a build
 	stamps    map[string]string // file → its stamp when read; a folder listing is keyed "<dir>/"
 }
 
@@ -41,6 +41,13 @@ type devDoc struct {
 type devFunction struct {
 	fn    *v1.Function
 	file  string
+	build devBuild
+}
+
+// devJob is a Job and the build its runs take from source: a Job document, or an App's Job part, whose Job the App
+// reconciler writes (ADR-0350 Decision 6).
+type devJob struct {
+	job   *v1.Job
 	build devBuild
 }
 
@@ -154,7 +161,7 @@ func devDocuments(op, file string) ([]v1.Object, error) {
 	return objs, nil
 }
 
-// resolveBuilds finds the build of each Function and of each Workflow image step (Decision 6).
+// resolveBuilds finds the build of each Function, of each Job and of each Workflow image step (Decision 6).
 func (f *devFolder) resolveBuilds(op string) error {
 	pyEntries, err := f.pyprojectEntries(op)
 	if err != nil {
@@ -171,6 +178,10 @@ func (f *devFolder) resolveBuilds(op string) error {
 				return fault.Invalidf(op, "%s and %s disagree on the runtime or protocol of %q", d.file, b.contractPath, o.Name)
 			}
 			f.functions = append(f.functions, &devFunction{fn: o, file: d.file, build: b})
+		case *v1.Job:
+			if jerr := f.resolveJob(op, d.file, o, pyEntries); jerr != nil {
+				return jerr
+			}
 		case *v1.Workflow:
 			for i, st := range o.Spec.Steps {
 				if st.Function == nil || st.Function.Image == "" {
@@ -189,6 +200,24 @@ func (f *devFolder) resolveBuilds(op string) error {
 			}
 		}
 	}
+	return nil
+}
+
+// resolveJob finds the build of job, a document of file, as a Function's. A Job on an Addon's runtime may have none, as an
+// OpenTofu module has: it keeps its image, which dev pulls by the Job's imageDigest.
+func (f *devFolder) resolveJob(op, file string, job *v1.Job, pyEntries map[string]string) error {
+	python := strings.HasPrefix(string(job.Spec.Runtime), "python")
+	b, err := f.resolveBuild(op, string(job.Name), python, pyEntries)
+	if !python && !job.Spec.Runtime.IsNode() && b.entry == "" && errors.As(err, new(buildMiss)) {
+		return nil
+	}
+	if err != nil {
+		return fault.Wrapf(err, fault.KindOf(err), op, "Job %q of %s", job.Name, file)
+	}
+	if b.contract.Runtime != job.Spec.Runtime || b.contract.Protocol.Normalized() != v1.ProtocolCloudEvent {
+		return fault.Invalidf(op, "%s and %s disagree on the runtime or protocol of %q", file, b.contractPath, job.Name)
+	}
+	f.jobs = append(f.jobs, &devJob{job: job, build: b})
 	return nil
 }
 
@@ -359,7 +388,7 @@ func (b devBuild) fingerprint(stateDirs []string) (string, error) {
 	return fmt.Sprintf("sha256:%x", sum.Sum(nil)), nil
 }
 
-// builds are the builds of every Function, step and Job part of the folder.
+// builds are the builds of every Function, step and Job of the folder.
 func (f *devFolder) builds() []devBuild {
 	var out []devBuild
 	for _, fn := range f.functions {
@@ -368,5 +397,8 @@ func (f *devFolder) builds() []devBuild {
 	for _, st := range f.steps {
 		out = append(out, st.build)
 	}
-	return append(out, f.jobs...)
+	for _, j := range f.jobs {
+		out = append(out, j.build)
+	}
+	return out
 }

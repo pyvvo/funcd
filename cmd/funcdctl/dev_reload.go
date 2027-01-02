@@ -110,8 +110,8 @@ func infoStamp(fi fs.FileInfo) string {
 
 // watchFolder polls the folder until ctx is done (ADR-0247 Decision 8): when a file dev read or a build changes, or a
 // *.yaml file is added or removed, it re-reads the folder, re-applies it and prunes what is gone; it also removes the
-// old step copies whose step serves its new one (Decision 7). applied is what the boot applied, plus the objects of an
-// earlier session it could not delete.
+// old copies of the steps and Jobs that nothing runs any more (Decision 7). applied is what the boot applied, plus the
+// objects of an earlier session it could not delete.
 func watchFolder(ctx context.Context, op string, c, admin *sdk.Client, s *devSession, applied []v1.Object, logger *slog.Logger, done chan<- struct{}) {
 	defer close(done)
 	t := time.NewTicker(devReloadPoll)
@@ -125,12 +125,13 @@ func watchFolder(ctx context.Context, op string, c, admin *sdk.Client, s *devSes
 				logger.Warn("reload failed", "err", err)
 			}
 			s.collectOldSteps(ctx, c)
+			s.collectOldJobs(ctx, c)
 		}
 	}
 }
 
 // changed reports whether a file the folder was read from, its listing, or a build changed since it was read. The
-// build of a Function or step added after boot is left out: dev runs none (prepare), so it never holds a delivery to
+// build of a Function, Job or step added after boot is left out: dev runs none (prepare), so it never holds a delivery to
 // compare with.
 func (s *devSession) changed() bool {
 	for path, stamp := range s.folder.stamps {
@@ -157,8 +158,16 @@ func (s *devSession) changed() bool {
 		if !s.started[st.name] {
 			continue
 		}
-		if fp, err := st.build.fingerprint(s.stateDirs); err == nil &&
-			filepath.Base(s.stepDirs[st.name]) != string(st.name)+"-"+strings.TrimPrefix(fp, "sha256:")[:16] {
+		if fp, err := st.build.fingerprint(s.stateDirs); err == nil && filepath.Base(s.stepDirs[st.name]) != copyName(st.name, fp) {
+			return true
+		}
+	}
+	for _, j := range s.folder.jobs {
+		dir := s.jobDirs[j.job.Name]
+		if dir == "" {
+			continue
+		}
+		if fp, err := j.build.fingerprint(s.stateDirs); err == nil && filepath.Base(dir) != copyName(j.job.Name, fp) {
 			return true
 		}
 	}
@@ -231,13 +240,9 @@ func (s *devSession) pollStamp() string {
 	for _, path := range slices.Sorted(maps.Keys(stamps)) {
 		_, _ = fmt.Fprintf(sum, "%s\x00%s\n", path, stamps[path])
 	}
-	for _, fn := range s.folder.functions {
-		fp, _ := fn.build.fingerprint(s.stateDirs)
-		_, _ = fmt.Fprintf(sum, "%s\x00%s\n", fn.fn.Name, fp)
-	}
-	for _, st := range s.folder.steps {
-		fp, _ := st.build.fingerprint(s.stateDirs)
-		_, _ = fmt.Fprintf(sum, "%s\x00%s\n", st.name, fp)
+	for _, b := range s.folder.builds() {
+		fp, _ := b.fingerprint(s.stateDirs)
+		_, _ = fmt.Fprintf(sum, "%s\x00%s\n", b.name, fp)
 	}
 	return fmt.Sprintf("%x", sum.Sum(nil))
 }

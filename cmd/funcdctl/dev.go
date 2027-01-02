@@ -230,13 +230,13 @@ func (a *cli) startDev(ctx context.Context, dir string, cfg devConfig) (*devInst
 	return a.bootDev(ctx, op, folder, cfg, lg.Root())
 }
 
-// printDevEnv prints the dev S3 credentials of the folder's first Function (or step), or of an App template's keypair
-// name (appKeypairName), as `export …` lines and returns;
+// printDevEnv prints the dev S3 credentials of the folder's first Function (or step, or Job: devS3Principal), or of an
+// App template's keypair name (appKeypairName), as `export …` lines and returns;
 // NO server is booted. The keypair is the FIXED devS3Master derived over that function's identity (the banner's;
 // deterministic across restarts, ADR-0128 Decision 6). The endpoint port is --s3port (default 3006).
 func (a *cli) printDevEnv(dir string, cfg devConfig) error {
 	const op = "funcdctl dev --print-env"
-	var name string
+	kind, name := v1.KindFunction, ""
 	if isAppTemplate(dir) {
 		n, err := appDevEnvName(op, dir, cfg)
 		if err != nil {
@@ -248,13 +248,12 @@ func (a *cli) printDevEnv(dir string, cfg devConfig) error {
 		if err != nil {
 			return err
 		}
-		names := folder.names()
-		if len(names) == 0 {
-			return fault.NotFoundf(op, "%s holds no Function or Workflow image step", dir)
+		if len(folder.names()) == 0 && len(folder.jobNames()) == 0 {
+			return fault.NotFoundf(op, "%s holds no Function, Job or Workflow image step", dir)
 		}
-		name = names[0]
+		kind, name = devS3Principal(folder.names(), folder.jobNames())
 	}
-	kp := s3gateway.DeriveKeypair([]byte(devS3Master), v1.KindFunction, devNamespace, name)
+	kp := s3gateway.DeriveKeypair([]byte(devS3Master), kind, devNamespace, name)
 	port := cfg.s3port
 	if port == 0 {
 		port = 3006
@@ -275,6 +274,29 @@ func (f *devFolder) names() []string {
 		out = append(out, string(st.name))
 	}
 	return out
+}
+
+// jobNames are the folder's Jobs, those with no build included.
+func (f *devFolder) jobNames() []string {
+	var out []string
+	for _, d := range f.resources {
+		if d.obj.GroupVersionKind().Kind == v1.KindJob {
+			out = append(out, string(d.obj.GetName()))
+		}
+	}
+	return out
+}
+
+// devS3Principal is whose S3 keypair dev prints: the first Function's or step's, or the first Job's in a folder with
+// neither.
+func devS3Principal(functions, jobs []string) (v1.Kind, string) {
+	switch {
+	case len(functions) > 0:
+		return v1.KindFunction, functions[0]
+	case len(jobs) > 0:
+		return v1.KindJob, jobs[0]
+	}
+	return v1.KindFunction, ""
 }
 
 // workflowNames are the folder's Workflows.
@@ -300,13 +322,17 @@ func (f *devFolder) lakeNames() []string {
 	return out
 }
 
-// bindsSQL reports whether the folder holds a SQLDatabase or a Function or step that binds one.
+// bindsSQL reports whether the folder holds a SQLDatabase or a Function, Job or step that binds one.
 func (f *devFolder) bindsSQL() bool {
 	for _, d := range f.resources {
 		switch o := d.obj.(type) {
 		case *v1.SQLDatabase:
 			return true
 		case *v1.Function:
+			if len(o.Spec.Bindings.SQL) > 0 {
+				return true
+			}
+		case *v1.Job:
 			if len(o.Spec.Bindings.SQL) > 0 {
 				return true
 			}
@@ -321,15 +347,21 @@ func (f *devFolder) bindsSQL() bool {
 	return false
 }
 
+// bindsLake reports whether a Function or a Job that runs from a build binds a Lake.
+func (f *devFolder) bindsLake() bool {
+	return slices.ContainsFunc(f.functions, func(fn *devFunction) bool { return len(fn.fn.Spec.Bindings.Lake) > 0 }) ||
+		slices.ContainsFunc(f.jobs, func(j *devJob) bool { return len(j.job.Spec.Bindings.Lake) > 0 })
+}
+
 // bootDev boots the embedded platform for folder and applies it: the declared Secrets are resolved from the
 // environment FIRST, failing fast before any side effect; then each build and contract is delivered (before the
 // platform starts: over a durable metastore it starts the stored Functions at once, and a replica started without its
 // contract runs unvalidated, #1053); then the platform starts, the folder is applied, and over a durable metastore what
 // an earlier session applied that the folder no longer holds is pruned. It returns once serving.
 func (a *cli) bootDev(ctx context.Context, op string, folder *devFolder, cfg devConfig, logger *slog.Logger) (_ *devInstance, err error) {
-	names := folder.names()
-	if len(names) == 0 {
-		return nil, fault.NotFoundf(op, "%s holds no Function or Workflow image step to run", folder.dir)
+	names, jobs := folder.names(), folder.jobNames()
+	if len(names) == 0 && len(jobs) == 0 {
+		return nil, fault.NotFoundf(op, "%s holds no Function, Job or Workflow image step to run", folder.dir)
 	}
 	secrets, serr := folder.declaredSecrets(op, cfg.secrets)
 	if serr != nil {
@@ -349,8 +381,8 @@ func (a *cli) bootDev(ctx context.Context, op string, folder *devFolder, cfg dev
 		return nil, derr
 	}
 
-	inst := &devInstance{runErr: make(chan error, 1), logger: logger, functions: names, workflows: folder.workflowNames(),
-		images: &devImages{}}
+	inst := &devInstance{runErr: make(chan error, 1), logger: logger, functions: names, jobs: jobs,
+		workflows: folder.workflowNames(), images: &devImages{}}
 	// On any error after this point, run the cleanups we accumulated so a failed boot leaves nothing behind.
 	defer func() {
 		if err != nil {
@@ -402,10 +434,15 @@ func devClients(controlURL string) (dev, admin *sdk.Client, err error) {
 	return dev, admin, nil
 }
 
-// declaredSecrets creates each Secret a Function declares (ADR-0248) that no document or root defines, each key from the
-// shell's environment, else the envFile, else dev.env (ADR-0254 Decision 5). A key none holds stops dev, naming the
-// three places.
+// declaredSecrets creates each Secret a Function or a Job declares (ADR-0248) that no document or root defines, each key
+// from the shell's environment, else the envFile, else dev.env (ADR-0254 Decision 5). A key none holds stops dev, naming
+// the three places.
 func (f *devFolder) declaredSecrets(op string, src devSecretSources) ([]v1.Object, error) {
+	type declarer struct {
+		who   string
+		decls []v1.SecretDeclaration
+	}
+	var fns, jobs []declarer
 	defined := map[v1.ObjectName]bool{}
 	stores := func(decls []v1.SecretDeclaration) { // a Store that a root defines is written by what defines it, and starts empty
 		for _, decl := range decls {
@@ -420,16 +457,18 @@ func (f *devFolder) declaredSecrets(op string, src devSecretSources) ([]v1.Objec
 			defined[o.Name] = true
 		case *v1.Job:
 			stores(o.Spec.SecretDeclarations)
+			jobs = append(jobs, declarer{fmt.Sprintf("Job %s of %s", o.Name, d.file), o.Spec.SecretDeclarations})
 		case *v1.Workflow:
 			stores(o.Spec.SecretDeclarations)
 		}
 	}
 	for _, fn := range f.functions {
 		stores(fn.fn.Spec.SecretDeclarations)
+		fns = append(fns, declarer{fmt.Sprintf("Function %s of %s", fn.fn.Name, fn.file), fn.fn.Spec.SecretDeclarations})
 	}
 	var out []v1.Object
-	for _, fn := range f.functions {
-		for _, decl := range fn.fn.Spec.SecretDeclarations {
+	for _, d := range append(fns, jobs...) {
+		for _, decl := range d.decls {
 			if defined[decl.Name] {
 				continue
 			}
@@ -438,7 +477,7 @@ func (f *devFolder) declaredSecrets(op string, src devSecretSources) ([]v1.Objec
 			for _, k := range decl.Keys {
 				v, ok := src.lookup(k)
 				if !ok {
-					return nil, src.missing(op, fmt.Sprintf("Function %s of %s", fn.fn.Name, fn.file), string(decl.Name), k)
+					return nil, src.missing(op, d.who, string(decl.Name), k)
 				}
 				data[k] = []byte(v)
 			}
@@ -452,27 +491,33 @@ func (f *devFolder) declaredSecrets(op string, src devSecretSources) ([]v1.Objec
 	return out, nil
 }
 
-// writerGrants is the write-only Role and one RolesAssignment per Function dev runs (ADR-0128 Decision 2, as amended):
-// each is a member of every prefix's writers set in the dev namespace, so the developer can seed an ownerless prefix
-// through the real single-writer forbid, while reads stay binding-gated.
-func writerGrants(names []string) []v1.Object {
+// writerGrants is the write-only Role and one RolesAssignment per Function and per Job dev runs (ADR-0128 Decision 2, as
+// amended): each is a member of every prefix's writers set in the dev namespace, so the developer can seed an ownerless
+// prefix through the real single-writer forbid, while reads stay binding-gated.
+func writerGrants(functions, jobs []string) []v1.Object {
 	robj, _ := v1.NewObject(v1.KindRole)
 	role := robj.(*v1.Role)
 	setMeta(&role.ObjectMeta, devBlobWriterRole)
 	role.Spec.Actions = []string{"s3::write"} // data-plane action token (ADR-0136); write only
 	out := []v1.Object{role}
-	for _, name := range names {
+	grant := func(assignment string, kind v1.PrincipalKind, name string) {
 		obj, _ := v1.NewObject(v1.KindRolesAssignment)
 		ra := obj.(*v1.RolesAssignment)
-		setMeta(&ra.ObjectMeta, v1.ObjectName("dev-blob-writer-"+name))
+		setMeta(&ra.ObjectMeta, v1.ObjectName(assignment+name))
 		ra.Spec = v1.RolesAssignmentSpec{
-			Principal: &v1.PrincipalRef{Kind: v1.PrincipalKindFunction, Name: v1.ObjectName(name)},
+			Principal: &v1.PrincipalRef{Kind: kind, Name: v1.ObjectName(name)},
 			Assignments: []v1.AssignmentEntry{{
 				RoleRef: v1.RoleRef{Kind: v1.RoleRefKindRole, Name: string(devBlobWriterRole)},
 				Scope:   &v1.ScopeRef{Kind: v1.ScopeKindNamespace},
 			}},
 		}
 		out = append(out, ra)
+	}
+	for _, name := range functions {
+		grant("dev-blob-writer-", v1.PrincipalKindFunction, name)
+	}
+	for _, name := range jobs {
+		grant("dev-blob-job-writer-", v1.PrincipalKindJob, name)
 	}
 	return out
 }
@@ -599,16 +644,18 @@ var lateKinds = []v1.Kind{v1.KindRoute, v1.KindEventSource, v1.KindSensor, v1.Ki
 
 // applyOrdered applies desired as production would order it: the Addons first, with admin, before any object of their
 // kinds (ADR-0334 Decision 5), the backing resources (stageResources keeps a table or prefix a Function still binds
-// until the Functions no longer bind it, ADR-0073), the Functions with a link's target before its caller, the resources
-// staging held back, the Workflows, then what references them.
+// until the Functions no longer bind it, ADR-0073), the Functions with a link's target before its caller, the Jobs, whose
+// links name Functions, the resources staging held back, the Workflows, then what references them.
 func applyOrdered(ctx context.Context, op string, c, admin *sdk.Client, desired []v1.Object) error {
-	var addons, base, fns, wfs, late []v1.Object
+	var addons, base, fns, jobs, wfs, late []v1.Object
 	for _, obj := range desired {
 		switch kind := obj.GroupVersionKind().Kind; {
 		case kind == v1.KindAddon:
 			addons = append(addons, obj)
 		case kind == v1.KindFunction:
 			fns = append(fns, obj)
+		case kind == v1.KindJob:
+			jobs = append(jobs, obj)
 		case kind == v1.KindWorkflow:
 			wfs = append(wfs, obj)
 		case slices.Contains(lateKinds, kind):
@@ -626,7 +673,7 @@ func applyOrdered(ctx context.Context, op string, c, admin *sdk.Client, desired 
 	if serr != nil {
 		return serr
 	}
-	for _, group := range [][]v1.Object{first, orderFunctionsByLinks(fns), last, wfs, late} {
+	for _, group := range [][]v1.Object{first, orderFunctionsByLinks(fns), jobs, last, wfs, late} {
 		for _, obj := range group {
 			if aerr := applyDesired(ctx, c, obj); aerr != nil {
 				return fault.Wrapf(aerr, fault.KindOf(aerr), op, "apply %s %q", obj.GroupVersionKind().Kind, obj.GetName())
@@ -638,7 +685,7 @@ func applyOrdered(ctx context.Context, op string, c, admin *sdk.Client, desired 
 
 // devSession is the state the boot and each reload share: the folder last applied, the durable layout, the bundle of
 // each Function (a private directory, the same across reloads), the fingerprint each was last delivered at, the copy
-// directory of each step, and the old step copies that go once their step's new revision serves (Decision 7).
+// directory of each step and of each Job, and the old copies that go once nothing runs them (Decision 7).
 type devSession struct {
 	folder    *devFolder
 	plan      persistPlan
@@ -646,9 +693,11 @@ type devSession struct {
 	images    *devImages
 	bundles   map[v1.ObjectName]string // Function → its bundle directory
 	seen      map[v1.ObjectName]string // Function or step → the fingerprint last delivered
-	stepRoot  string                   // where the step copies live
+	copyRoot  string                   // where the copies of the steps and of the Jobs live
 	stepDirs  map[v1.ObjectName]string // step → its current copy directory
 	oldSteps  []oldStep
+	jobDirs   map[v1.ObjectName]string // Job → its current copy directory; a Job the boot did not deliver has none
+	oldJobs   []oldJob
 	started   map[v1.ObjectName]bool // the Functions and steps the boot started; a later one needs a restart
 	file      *devFileState          // funcdctl.config.yaml, nil without one (ADR-0254 Decision 6)
 	secrets   devSecretSources
@@ -662,14 +711,22 @@ type oldStep struct {
 	image string
 }
 
+// oldJob is the copy of an earlier build of a Job, which goes once no Revision of the Job names image.
+type oldJob struct {
+	job   v1.ObjectName
+	dir   string
+	image string
+}
+
 // prepare delivers folder's builds and changes its objects as Decision 5 lists, and returns the desired objects: the
-// documents, the declared Secrets and the writer grants. At boot it records which Functions and steps started; on a
-// reload a new one is left out with a warning, since dev starts no Function after boot.
+// documents, the declared Secrets and the writer grants. At boot it records which Functions, Jobs and steps started; on
+// a reload a new one is left out with a warning, since dev starts none after boot.
 func (s *devSession) prepare(op string, inst *devInstance, folder *devFolder, secrets []v1.Object, logger *slog.Logger) ([]v1.Object, error) {
 	boot := s.started == nil
 	if boot {
 		s.started = map[v1.ObjectName]bool{}
 		s.stepDirs = map[v1.ObjectName]string{}
+		s.jobDirs = map[v1.ObjectName]string{}
 	}
 	skip := map[v1.ObjectName]bool{}
 	for _, fn := range folder.functions {
@@ -693,10 +750,24 @@ func (s *devSession) prepare(op string, inst *devInstance, folder *devFolder, se
 			return nil, err
 		}
 	}
+	skipJobs, err := s.deliverJobs(op, inst, folder, boot, logger)
+	if err != nil {
+		return nil, err
+	}
 	var desired []v1.Object
+	var jobs []string
 	for _, d := range folder.resources {
-		if fn, ok := d.obj.(*v1.Function); ok && skip[fn.Name] {
-			continue
+		name := d.obj.GetName()
+		switch d.obj.(type) {
+		case *v1.Function:
+			if skip[name] {
+				continue
+			}
+		case *v1.Job:
+			if skipJobs[name] {
+				continue
+			}
+			jobs = append(jobs, string(name))
 		}
 		desired = append(desired, d.obj)
 	}
@@ -706,7 +777,7 @@ func (s *devSession) prepare(op string, inst *devInstance, folder *devFolder, se
 			grantees = append(grantees, name)
 		}
 	}
-	return slices.Concat(desired, secrets, writerGrants(grantees)), nil
+	return slices.Concat(desired, secrets, writerGrants(grantees, jobs)), nil
 }
 
 // deliverFunction delivers fn's build into its bundle when it changed and points the Function at it, with one replica
@@ -747,39 +818,90 @@ func (s *devSession) deliverFunction(op string, inst *devInstance, folder *devFo
 // the image reference, so only a new path rolls the step (Decision 7). The previous copy goes once the step's
 // Function serves the new one; under --persist the last copy stays.
 func (s *devSession) deliverStep(op string, inst *devInstance, folder *devFolder, st *devStep) error {
-	if s.stepRoot == "" {
+	prev := s.stepDirs[st.name]
+	dir, _, err := s.deliverCopy(op, inst, folder, st.name, st.build, prev, "")
+	if err != nil {
+		return err
+	}
+	image := "file://" + filepath.Join(dir, st.build.entry)
+	if prev != "" && prev != dir {
+		s.oldSteps = append(s.oldSteps, oldStep{fn: st.name, dir: prev, image: image})
+	}
+	s.stepDirs[st.name] = dir
+	st.workflow.Spec.Steps[st.index].Function.Image = image
+	s.images.set(image, st.build)
+	return nil
+}
+
+// deliverJobs delivers the build of each of folder's Jobs and returns those a reload leaves out, since they were added
+// after boot.
+func (s *devSession) deliverJobs(op string, inst *devInstance, folder *devFolder, boot bool, logger *slog.Logger) (map[v1.ObjectName]bool, error) {
+	skip := map[v1.ObjectName]bool{}
+	for _, j := range folder.jobs {
+		if !boot && s.jobDirs[j.job.Name] == "" {
+			logger.Warn("restart funcdctl dev to run a Job added after it started", "job", j.job.Name)
+			skip[j.job.Name] = true
+			continue
+		}
+		if err := s.deliverJob(op, inst, folder, j); err != nil {
+			return nil, err
+		}
+	}
+	return skip, nil
+}
+
+// deliverJob copies j's build as deliverStep copies a step's and points the Job at it, with the build's fingerprint as
+// its imageDigest: a save stamps a new revision, and a run that pinned an earlier one keeps that one's copy (ADR-0347
+// Decision 2), which for a python build that runs in place is links to its sources. The copies live apart from the
+// steps', whose names a Job's may repeat.
+func (s *devSession) deliverJob(op string, inst *devInstance, folder *devFolder, j *devJob) error {
+	name := j.job.Name
+	prev := s.jobDirs[name]
+	dir, fp, err := s.deliverCopy(op, inst, folder, name, j.build, prev, "jobs")
+	if err != nil {
+		return err
+	}
+	if prev != "" && prev != dir {
+		s.oldJobs = append(s.oldJobs, oldJob{job: name, dir: prev, image: "file://" + filepath.Join(prev, j.build.entry)})
+	}
+	s.jobDirs[name] = dir
+	j.job.Spec.Image = "file://" + filepath.Join(dir, j.build.entry)
+	j.job.Spec.ImageDigest = fp
+	s.images.set(j.job.Spec.Image, j.build)
+	return nil
+}
+
+// copyName is the name of the directory that holds the copy of name's build at fingerprint fp.
+func copyName(name v1.ObjectName, fp string) string {
+	return string(name) + "-" + strings.TrimPrefix(fp, "sha256:")[:16]
+}
+
+// deliverCopy copies b, name's build, to the directory of its fingerprint in sub of the copies' root, and returns that
+// directory and the fingerprint. It copies nothing when prev, name's current copy, is that directory.
+func (s *devSession) deliverCopy(op string, inst *devInstance, folder *devFolder, name v1.ObjectName, b devBuild, prev, sub string) (dir, fp string, err error) {
+	if s.copyRoot == "" {
 		root := s.plan.bundleDir
 		if root == "" {
-			tmp, err := os.MkdirTemp("", "funcdctl-dev-steps-")
-			if err != nil {
-				return fault.Wrapf(err, fault.Internal, op, "create the step copies dir")
+			tmp, terr := os.MkdirTemp("", "funcdctl-dev-copies-")
+			if terr != nil {
+				return "", "", fault.Wrapf(terr, fault.Internal, op, "create the dir of the builds' copies")
 			}
 			inst.cleanup = append(inst.cleanup, func() { _ = os.RemoveAll(tmp) })
 			root = tmp
 		}
-		s.stepRoot = root
+		s.copyRoot = root
 	}
-	fp, err := st.build.fingerprint(s.stateDirs)
-	if err != nil {
-		return fault.Wrapf(err, fault.Internal, op, "fingerprint the build of step %s", st.name)
+	if fp, err = b.fingerprint(s.stateDirs); err != nil {
+		return "", "", fault.Wrapf(err, fault.Internal, op, "fingerprint the build of %s", name)
 	}
-	dir := filepath.Join(s.stepRoot, string(st.name)+"-"+strings.TrimPrefix(fp, "sha256:")[:16])
-	image := "file://" + filepath.Join(dir, st.build.entry)
-	if prev := s.stepDirs[st.name]; prev != dir {
-		if merr := os.MkdirAll(dir, 0o700); merr != nil {
-			return fault.Wrapf(merr, fault.Internal, op, "create %s", dir)
-		}
-		if derr := deliverBuild(op, st.build, dir, folder.dir); derr != nil {
-			return derr
-		}
-		if prev != "" {
-			s.oldSteps = append(s.oldSteps, oldStep{fn: st.name, dir: prev, image: image})
-		}
-		s.stepDirs[st.name] = dir
+	dir = filepath.Join(s.copyRoot, sub, copyName(name, fp))
+	if dir == prev {
+		return dir, fp, nil
 	}
-	st.workflow.Spec.Steps[st.index].Function.Image = image
-	s.images.set(image, st.build)
-	return nil
+	if merr := os.MkdirAll(dir, 0o700); merr != nil {
+		return "", "", fault.Wrapf(merr, fault.Internal, op, "create %s", dir)
+	}
+	return dir, fp, deliverBuild(op, b, dir, folder.dir)
 }
 
 // collectOldSteps removes each old step copy whose step Function now serves its new image (Decision 7).
@@ -791,6 +913,31 @@ func (s *devSession) collectOldSteps(ctx context.Context, c *sdk.Client) {
 		}
 		fn, ok := obj.(*v1.Function)
 		if !ok || fn.Spec.Image != o.image || fn.Status.Phase != v1.PhaseReady || fn.Status.ServingRevision != fn.Status.CurrentRevision {
+			return false
+		}
+		_ = os.RemoveAll(o.dir)
+		return true
+	})
+}
+
+// collectOldJobs removes the copy of each earlier build of a Job that no Revision names any more: the Job's reconciler
+// keeps a Revision while it is the current one or a run that has not ended pins it (ADR-0347 Decision 2).
+func (s *devSession) collectOldJobs(ctx context.Context, c *sdk.Client) {
+	if len(s.oldJobs) == 0 {
+		return
+	}
+	revs, err := c.List(ctx, v1.KindRevision, devNamespace)
+	if err != nil {
+		return
+	}
+	named := map[string]bool{}
+	for _, obj := range revs {
+		if rev, ok := obj.(*v1.Revision); ok {
+			named[rev.Spec.Image] = true
+		}
+	}
+	s.oldJobs = slices.DeleteFunc(s.oldJobs, func(o oldJob) bool {
+		if named[o.image] || s.jobDirs[o.job] == o.dir {
 			return false
 		}
 		_ = os.RemoveAll(o.dir)
@@ -940,10 +1087,17 @@ func (a *cli) printBanner(inst *devInstance) error {
 		for _, e := range inst.appEndpoints() {
 			lines = append(lines, nameS.Render(e[0])+" "+urlS.Render(e[1]))
 		}
-	} else {
+	} else if len(inst.functions) > 0 {
 		lines = append(lines, "", headerS.Render("FUNCTIONS"))
 		for _, fn := range inst.functions {
 			lines = append(lines, descS.Render("POST")+"  "+urlS.Render(gateway+"/function/"+fn))
+		}
+	}
+
+	if len(inst.jobs) > 0 {
+		lines = append(lines, "", headerS.Render("JOBS"))
+		for _, job := range inst.jobs {
+			lines = append(lines, urlS.Render(job)+subS.Render("   funcdctl job run "+job+" starts a run"))
 		}
 	}
 
@@ -1064,6 +1218,7 @@ type devInstance struct {
 	offLoopback bool
 	controlURL  string   // the control-plane base URL (funcdctl --server: apply, workflow run)
 	functions   []string // the Functions dev runs: each Function, then each Workflow image step's
+	jobs        []string // the folder's Jobs
 	workflows   []string // the folder's Workflows
 	lakes       []string // the Lakes the embedded duckdb+quack engine serves; nil if none
 	images      *devImages
@@ -1071,7 +1226,7 @@ type devInstance struct {
 	artifactDir string
 	// app is the App dev deployed (App mode); the banner names it, its Routes and its Sites instead of the Functions.
 	app *v1.App
-	// s3Name is the name the S3 keypair is derived over; "" derives it over the first Function.
+	// s3Name is the name the S3 keypair is derived over; "" derives it over devS3Principal.
 	s3Name string
 	// S3 frontend (ADR-0080/0085, Decision 6): the endpoint + the dev function's derived keypair. The
 	// author (or a test) points an S3 client at s3Endpoint with these creds to inspect blob artifacts.
@@ -1285,11 +1440,11 @@ func (a *cli) devPlatformOptions(ctx context.Context, op string, folder *devFold
 
 	// S3 frontend (ADR-0080/0085, Decision 6): expose the blob substrate over the S3 protocol on a free
 	// node-private port. The printed creds are the FIRST function's derived keypair (representative).
-	s3Identity := inst.s3Name
-	if s3Identity == "" && len(inst.functions) > 0 {
-		s3Identity = inst.functions[0]
+	s3Kind, s3Identity := v1.KindFunction, inst.s3Name
+	if s3Identity == "" {
+		s3Kind, s3Identity = devS3Principal(inst.functions, inst.jobs)
 	}
-	s3Cleanup, s3err := devS3Options(op, &opts, s3Identity, cfg, inst)
+	s3Cleanup, s3err := devS3Options(op, &opts, s3Kind, s3Identity, cfg, inst)
 	if s3err != nil {
 		if closeDurable != nil {
 			closeDurable()
@@ -1322,12 +1477,11 @@ func devLakeOptions(plan persistPlan, stateDir string, folder *devFolder, inst *
 
 	// A lake CONSUMER handler runs its own duckdb (from the dev venv) and must LOAD the curated
 	// quack/ducklake extensions — in prod those ride the bundle's duckdb-ext (ADR-0089), absent when
-	// running from source. Extract the embedded engine's extensions once, when the folder holds a Lake or a Function
+	// running from source. Extract the embedded engine's extensions once, when the folder holds a Lake or a Function or Job
 	// binds one at start (ADR-0130 Decision 2), and point consumers at them via DUCKDB_EXTENSION_DIRECTORY (ADR-0125
 	// dev-lake-query). A placeholder build (no engine) skips it — the same not-bundled path the provider engine reports
 	// at reconcile time.
-	bound := len(inst.lakes) > 0 || slices.ContainsFunc(folder.functions, func(f *devFunction) bool { return len(f.fn.Spec.Bindings.Lake) > 0 })
-	if bound && embedengine.Bundled() {
+	if (len(inst.lakes) > 0 || folder.bindsLake()) && embedengine.Bundled() {
 		if extRoot, xerr := os.MkdirTemp("", "funcd-dev-duckdb-ext-*"); xerr == nil {
 			if paths, perr := embedengine.Extract(extRoot); perr == nil {
 				opts = append(opts, funcd.WithLakeExtensionDir(paths.ExtensionDir))
@@ -1446,7 +1600,7 @@ func devManaged(objs []v1.Object) []v1.Object {
 // records the dev function's derived keypair on inst for the banner + tests. The temp master is removed by
 // the returned cleanup (registered on stop). Enabled for every `funcdctl dev` run — a non-blob function
 // simply gets no keypair injected, and the listener is harmless.
-func devS3Options(op string, opts *[]funcd.Option, fnName string, cfg devConfig, inst *devInstance) (cleanup func(), err error) {
+func devS3Options(op string, opts *[]funcd.Option, kind v1.Kind, name string, cfg devConfig, inst *devInstance) (cleanup func(), err error) {
 	addr := fmt.Sprintf("127.0.0.1:%d", cfg.s3port)
 	if cfg.s3port == 0 {
 		pick := cfg.pickS3Addr
@@ -1477,7 +1631,7 @@ func devS3Options(op string, opts *[]funcd.Option, fnName string, cfg devConfig,
 
 	endpoint := "http://" + addr
 	*opts = append(*opts, funcd.WithS3Gateway(addr, endpoint, 0, masterPath, ""))
-	kp := s3gateway.DeriveKeypair([]byte(devS3Master), v1.KindFunction, devNamespace, fnName)
+	kp := s3gateway.DeriveKeypair([]byte(devS3Master), kind, devNamespace, name)
 	inst.s3Endpoint = endpoint
 	inst.s3AccessKey = kp.AccessKey
 	inst.s3SecretKey = kp.SecretKey

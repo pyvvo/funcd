@@ -182,15 +182,14 @@ func TestScenarioDevContainers(t *testing.T) {
 	requireOwnImages(t)
 	d := newDockerEngine(t, sock)
 	dir := devProject(t, merge(nodeFunction("api", "", nodePlatformBuild),
-		nodeFunction("pooled", "  pooling:\n    worker: w1\n", nodePlatformBuild), pyFunction("intake", pyPlatformBuild)))
+		nodeFunction("pooled", "  pooling:\n    worker: w1\n", nodePlatformBuild), pyFunction("intake", pyPlatformBuild),
+		nodeJob("hello", bypass, nodePlatformBuild)))
 	inst, key, _ := containersDev(t, sock, dir, io.Discard)
 	for _, name := range []string{"api", "pooled", "intake"} {
 		answers(t, inst, name, `{"platform":"linux"}`)
 	}
 	require.Len(t, d.workers(key), 3, "each Function's worker is a container of its own")
-	run := runJob(t, inst, dir, "hello", "nodejs22", nodePlatformBuild)
-	require.Equal(t, v1.JobRunSucceeded, run.Status.Phase, "%+v", run.Status.Conditions)
-	require.JSONEq(t, `{"platform":"linux"}`, string(run.Status.Result))
+	require.JSONEq(t, `{"platform":"linux"}`, string(succeeds(t, inst, "hello", `{}`).Status.Result))
 }
 
 // scenario: dev-containers-no-host-runtime — on a PATH with no node and no Python, dev --containers serves the folder's

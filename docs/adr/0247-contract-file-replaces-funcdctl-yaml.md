@@ -10,6 +10,8 @@
   directory holding `app.yaml` beside `resources/`, which runs in App mode ·
   [ADR-0254](0254-funcdctl-dev-config-file.md) (2026-10-20) — Decision 5's Secret sources and Decision 4's `[dir]`
   default.
+- **Amended in place**: 2027-01-02, by the decider on [#1673](https://github.com/pyvvo/funcd/issues/1673): dev runs a
+  Job of the folder from its build, as it runs a Function (Decisions 4, 5, 6 and 8)
 - **Date**: 2026-10-19
 - **Deciders**: green-0-rabbit
 - **Tags**: dx, cli, contract, dev, bundle, refactor
@@ -67,6 +69,10 @@ artifact is. `funcdctl push`, `types` and `dev`, and both bundlers, read those f
 - **scenario: dev-workflow-steps** — a Workflow with an image step tagged `ingest` and a ref step to a Function of the
   folder: `<workflow>-<step>` runs `ingest.mjs` with the step's bindings, the ref step runs that Function, and a
   rebuild of `ingest.mjs` rolls the step.
+- **scenario: dev-runs-a-job** (amended 2027-01-02) — *Given* a folder that holds only the Job `report`, `report.mjs`
+  and its contract file, *When* `funcdctl dev .` and `funcdctl job run report`, *Then* the run succeeds from that
+  build; a rebuild stamps a new revision, which the next run takes, and a run that waits for its approval keeps the
+  build it previewed.
 - **scenario: dev-reload-resources** — a table added to `counter.yaml` is applied; a removed ConfigMap file prunes it.
 - **scenario: dev-writer-grant** — the developer writes an ownerless prefix through the S3 frontend, as today.
 - **scenario: types-from-contract** — `funcdctl types -f counter.contract.yaml -o src` writes `src/funcd.d.ts` with
@@ -121,26 +127,34 @@ every `funcdctl.yaml` in the four repos. **Out**: an App in dev (#1067); `vite d
      documents (a daemon's config) are skipped.
    - Dev stops on an App (#1067), on two documents of one kind and name (naming both files), on a namespace other
      than `default`, and on a `*.yaml` file that does not parse.
-   - It applies the rest in today's order (`applyBoot`, `cmd/funcdctl/dev.go:883`), changed only as Decision 5 says.
-     A Site serves from its pushed image.
+   - It applies the rest in today's order (`applyBoot`, `cmd/funcdctl/dev.go:883`), changed only as Decision 5 says,
+     each Job after the Functions, which its links may name (amended 2027-01-02). A Site serves from its pushed image.
+   - It stops on a folder with no Function, Job or Workflow image step (amended 2027-01-02).
 5. **What dev changes:**
 
    | Object | Dev writes |
    |---|---|
    | Function `spec.image`, `spec.imageDigest` | `file://` its build (Decision 6); the fingerprint of its files |
    | Function `spec.replicas`, `spec.scaling.minReplicas` | 1 |
+   | Job `spec.image`, `spec.imageDigest` (amended 2027-01-02) | `file://` a copy of its build (Decision 6); the fingerprint of its files |
    | Workflow image step `function.image` | `file://` a copy of the build its tag stem names (ADR-0125 Decision 8; Decision 7) |
    | Every object | namespace `default`; group `dev` if empty; tag `managed-by: funcdctl-dev`, which `--persist` prunes by |
 
-   It creates each Secret a Function declares (ADR-0248) that no document defines, each key from the environment
-   variable of that name (a missing one stops dev, naming it), and, as today, the write-only Role and one
-   RolesAssignment per Function it runs, steps included (ADR-0128 Decision 2). It synthesizes nothing else.
+   It creates each Secret a Function or a Job declares (ADR-0248) that no document defines, each key from the
+   environment variable of that name (a missing one stops dev, naming it), and, as today, the write-only Role and one
+   RolesAssignment per Function and Job it runs, steps included (ADR-0128 Decision 2). It synthesizes nothing else.
+   (The Jobs are amended, 2027-01-02.)
 6. **Builds.**
    - A node Function runs `<name>.mjs` from the folder or from `dist/` (both is an error), with the contract file
      beside it.
    - A python Function runs in place from its entry in the folder's `pyproject.toml` `[tool.funcd-bundle.functions]`;
      without the table, from `src/main.py` if it is named after the folder; else from `<name>.py`. Its contract file is
      at the folder root. funcdctl reads TOML with `github.com/BurntSushi/toml` (MIT, an indirect dependency today).
+   - A Job's build and contract file are found by the Job's name, as a Function's are, and a saved one is copied to a
+     new path, as a step's is (Decision 7), so a run keeps the revision it pinned (ADR-0347 Decision 2); the old copy
+     goes once no Revision names it. A python Job runs in place, so a run that starts or is approved after a save runs
+     the saved code. A Job on an Addon's runtime may have no build, as an OpenTofu module has none: it keeps its image,
+     which dev pulls by the Job's `imageDigest` (amended 2027-01-02).
    - Dev stops on a Function with no build, naming the paths it looked at, and on a Function whose `runtime` or
      `protocol` differs from its contract file, naming both files.
 7. **Workflow steps run as the materializer builds them**: `<workflow>-<step>` with the step's bindings and the
@@ -152,8 +166,8 @@ every `funcdctl.yaml` in the four repos. **Out**: an App in dev (#1067); `vite d
    last one stays (#1053). A ref step names a Function of the folder.
 8. **Reload.** Dev polls the folder: when a file it read or a build changes, or a file is added or removed, it
    re-reads the documents, re-applies them and prunes what is gone, as a manifest edit does today
-   (`cmd/funcdctl/dev_reload.go:184`). A Function or step added after boot is not started: dev warns that it needs a
-   restart, as today.
+   (`cmd/funcdctl/dev_reload.go:184`). A Function, a Job (amended 2027-01-02) or a step added after boot is not
+   started: dev warns that it needs a restart, as today.
 9. **Interpreters** come from `FUNCD_NODE` and `FUNCD_PYTHON`, else `node` and `python3` on `PATH`;
    `uv run funcdctl dev .` puts the project's virtualenv first. `--persist` stays.
 10. **Bundlers.**
@@ -252,6 +266,8 @@ the released bundlers write contract files the released funcdctl does not read: 
       with no `--schema` or `--runtime`; types reads it and the Function document, and stops on a mismatch.
 - [ ] Dev reads one level, skips and stops as in Decision 4, changes only what Decision 5 lists, creates only the
       declared Secrets and the writer grant, and finds builds as in Decision 6.
+- [ ] A folder's Job runs from its build, reloads and keeps a pinned run's copy; one test per case, `TestIssue1673_*`
+      (amended 2027-01-02).
 - [ ] Steps go through the materializer with `WithWorkflowRuntimeResolver`; a rebuild or a folder change reloads.
 - [ ] Both bundlers read, copy and watch contract files; `funcdctl.yaml` is read nowhere and fails with the hint;
       one test per scenario, named after it; every lane passes.
@@ -278,5 +294,6 @@ None.
   (`resolveDevFunctions`, `synthesizeResources`, `tagStem`, `setMeta`), `cmd/funcdctl/dev_reload.go`,
   `pkg/sdk/manifest.go`, `internal/workflow/reconcile_workflow.go:193`; funcd-typescript `vite-plugin/src/index.ts`;
   funcd-python `bundle/src/funcd_bundle/bundle.py:80`.
+- #1673, the amendment of 2027-01-02: ADR-0347 Decision 5 and #1015 promise a Job under `funcdctl dev`.
 - ADR-0145 Decision 1, ADR-0217 Decision 2 and ADR-0218 Decision 6 name the removed file or flags; they are otherwise
   unaffected.

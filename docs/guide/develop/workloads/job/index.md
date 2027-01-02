@@ -291,6 +291,20 @@ artifact carries no contract and `ContractInvalid` when its contract does not co
 | --- | --- |
 | `kind "Job" is namespaced; a namespace is required`, from `funcdctl get job` | Add `-n <namespace>`. The `funcdctl job` commands take `default` when `-n` is unset. |
 
+## Run it locally
+
+- `funcdctl dev` runs a Job of its folder from the Job's build, not from the manifest's `image`. It finds the build and
+  the contract by the Job's name, as it finds [a Function's](../function/index.md#run-it-locally), and stops with
+  [the same errors](../function/index.md#cli-errors) when it finds none. The folder may hold a Job alone.
+- Start a run with [`funcdctl job run`](../../tools/funcdctl/spec.md#funcdctl-job-run), with the control address and the
+  token that dev's banner prints. A JobRun in the folder starts when dev does.
+- A saved change to the build or the contract gives the Job a new Revision within about a second, and the next run takes
+  it. A run that waits for its approval keeps the Node.js build that it previewed; a Python handler runs in place, so a
+  run approved after a save runs the saved code.
+- A Job added after the start needs a restart.
+- A Job on an add-on's runtime with no build in the folder, such as an OpenTofu module, keeps its `image`, which dev
+  pulls by the Job's [`imageDigest`](spec.md#jobspec).
+
 ## Examples
 
 - [funcd-typescript/examples/job-report](https://github.com/pyvvo/funcd-typescript/tree/main/examples/job-report): the
