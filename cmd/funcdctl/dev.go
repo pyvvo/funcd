@@ -34,6 +34,8 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	goruntime "runtime"
 	"slices"
 	"sort"
@@ -491,6 +493,10 @@ func (f *devFolder) declaredSecrets(op string, src devSecretSources) ([]v1.Objec
 	return out, nil
 }
 
+// maxDevObjectName is a DNS-1123 label's limit, which the name of a grant keeps: past it, the Function's or Job's name goes
+// as 16 hex digits of its SHA-256.
+const maxDevObjectName = 63
+
 // writerGrants is the write-only Role and one RolesAssignment per Function and per Job dev runs (ADR-0128 Decision 2, as
 // amended): each is a member of every prefix's writers set in the dev namespace, so the developer can seed an ownerless
 // prefix through the real single-writer forbid, while reads stay binding-gated.
@@ -503,7 +509,13 @@ func writerGrants(functions, jobs []string) []v1.Object {
 	grant := func(assignment string, kind v1.PrincipalKind, name string) {
 		obj, _ := v1.NewObject(v1.KindRolesAssignment)
 		ra := obj.(*v1.RolesAssignment)
-		setMeta(&ra.ObjectMeta, v1.ObjectName(assignment+name))
+		if len(assignment)+len(name) > maxDevObjectName {
+			sum := sha256.Sum256([]byte(name))
+			assignment += hex.EncodeToString(sum[:])[:16]
+		} else {
+			assignment += name
+		}
+		setMeta(&ra.ObjectMeta, v1.ObjectName(assignment))
 		ra.Spec = v1.RolesAssignmentSpec{
 			Principal: &v1.PrincipalRef{Kind: kind, Name: v1.ObjectName(name)},
 			Assignments: []v1.AssignmentEntry{{
@@ -637,10 +649,10 @@ func applyBoot(ctx context.Context, op string, c, admin *sdk.Client, desired []v
 	return slices.Concat(desired, stale), nil
 }
 
-// lateKinds reference Functions or Workflows, so they apply after them.
+// lateKinds reference Functions, Jobs or Workflows, so they apply after them.
 //
 //nolint:gochecknoglobals // an immutable lookup table
-var lateKinds = []v1.Kind{v1.KindRoute, v1.KindEventSource, v1.KindSensor, v1.KindSite, v1.KindWorkflowRun}
+var lateKinds = []v1.Kind{v1.KindRoute, v1.KindEventSource, v1.KindSensor, v1.KindSite, v1.KindWorkflowRun, v1.KindJobRun}
 
 // applyOrdered applies desired as production would order it: the Addons first, with admin, before any object of their
 // kinds (ADR-0334 Decision 5), the backing resources (stageResources keeps a table or prefix a Function still binds
@@ -675,12 +687,30 @@ func applyOrdered(ctx context.Context, op string, c, admin *sdk.Client, desired 
 	}
 	for _, group := range [][]v1.Object{first, orderFunctionsByLinks(fns), jobs, last, wfs, late} {
 		for _, obj := range group {
+			if run, ok := obj.(*v1.JobRun); ok && runSettled(ctx, c, run) {
+				continue
+			}
 			if aerr := applyDesired(ctx, c, obj); aerr != nil {
 				return fault.Wrapf(aerr, fault.KindOf(aerr), op, "apply %s %q", obj.GroupVersionKind().Kind, obj.GetName())
 			}
 		}
 	}
 	return nil
+}
+
+// runSettled reports whether the stored run of run's name already holds all that run, a document, asks. A run's approval,
+// rejection and cancel are records that no update clears (ADR-0348 Decision 3), so run takes the stored ones first: a
+// reload neither undoes what a person decided on the run since, nor is refused for it.
+func runSettled(ctx context.Context, c *sdk.Client, run *v1.JobRun) bool {
+	obj, err := c.Get(ctx, v1.KindJobRun, devNamespace, run.Name)
+	stored, ok := obj.(*v1.JobRun)
+	if err != nil || !ok {
+		return false
+	}
+	was, is := stored.Spec, &run.Spec
+	is.Cancel, is.Reject = is.Cancel || was.Cancel, is.Reject || was.Reject
+	is.Approve, is.RejectReason = cmp.Or(is.Approve, was.Approve), cmp.Or(is.RejectReason, was.RejectReason)
+	return reflect.DeepEqual(was, *is)
 }
 
 // devSession is the state the boot and each reload share: the folder last applied, the durable layout, the bundle of
@@ -697,9 +727,9 @@ type devSession struct {
 	stepDirs  map[v1.ObjectName]string // step → its current copy directory
 	oldSteps  []oldStep
 	jobDirs   map[v1.ObjectName]string // Job → its current copy directory; a Job the boot did not deliver has none
-	oldJobs   []oldJob
-	started   map[v1.ObjectName]bool // the Functions and steps the boot started; a later one needs a restart
-	file      *devFileState          // funcdctl.config.yaml, nil without one (ADR-0254 Decision 6)
+	sweepJobs bool                     // whether jobCopies may hold a copy that is no Job's current one
+	started   map[v1.ObjectName]bool   // the Functions and steps the boot started; a later one needs a restart
+	file      *devFileState            // funcdctl.config.yaml, nil without one (ADR-0254 Decision 6)
 	secrets   devSecretSources
 	settle    devSettle
 }
@@ -707,13 +737,6 @@ type devSession struct {
 // oldStep is a step copy that goes once its step's Function serves image.
 type oldStep struct {
 	fn    v1.ObjectName
-	dir   string
-	image string
-}
-
-// oldJob is the copy of an earlier build of a Job, which goes once no Revision of the Job names image.
-type oldJob struct {
-	job   v1.ObjectName
 	dir   string
 	image string
 }
@@ -727,6 +750,7 @@ func (s *devSession) prepare(op string, inst *devInstance, folder *devFolder, se
 		s.started = map[v1.ObjectName]bool{}
 		s.stepDirs = map[v1.ObjectName]string{}
 		s.jobDirs = map[v1.ObjectName]string{}
+		s.sweepJobs = true // an earlier --persist session may have left some
 	}
 	skip := map[v1.ObjectName]bool{}
 	for _, fn := range folder.functions {
@@ -857,19 +881,24 @@ func (s *devSession) deliverJobs(op string, inst *devInstance, folder *devFolder
 func (s *devSession) deliverJob(op string, inst *devInstance, folder *devFolder, j *devJob) error {
 	name := j.job.Name
 	prev := s.jobDirs[name]
-	dir, fp, err := s.deliverCopy(op, inst, folder, name, j.build, prev, "jobs")
+	dir, fp, err := s.deliverCopy(op, inst, folder, name, j.build, prev, jobCopies)
 	if err != nil {
 		return err
 	}
-	if prev != "" && prev != dir {
-		s.oldJobs = append(s.oldJobs, oldJob{job: name, dir: prev, image: "file://" + filepath.Join(prev, j.build.entry)})
-	}
+	s.sweepJobs = s.sweepJobs || dir != prev
 	s.jobDirs[name] = dir
 	j.job.Spec.Image = "file://" + filepath.Join(dir, j.build.entry)
 	j.job.Spec.ImageDigest = fp
 	s.images.set(j.job.Spec.Image, j.build)
 	return nil
 }
+
+// jobCopies is the directory of the Jobs' copies in the copies' root.
+const jobCopies = "jobs"
+
+// jobCopyFormat is copyName's form: under a --persist-to that holds the developer's own files, nothing else is dev's to
+// remove.
+var jobCopyFormat = regexp.MustCompile(`^[a-z0-9-]+-[0-9a-f]{16}$`)
 
 // copyName is the name of the directory that holds the copy of name's build at fingerprint fp.
 func copyName(name v1.ObjectName, fp string) string {
@@ -920,29 +949,43 @@ func (s *devSession) collectOldSteps(ctx context.Context, c *sdk.Client) {
 	})
 }
 
-// collectOldJobs removes the copy of each earlier build of a Job that no Revision names any more: the Job's reconciler
-// keeps a Revision while it is the current one or a run that has not ended pins it (ADR-0347 Decision 2).
+// collectOldJobs removes each copy of a Job's build, an earlier --persist session's included, that is not the Job's current
+// one and that no Revision names any more: the Job's reconciler keeps a Revision while it is the current one or a run that
+// has not ended pins it (ADR-0347 Decision 2).
 func (s *devSession) collectOldJobs(ctx context.Context, c *sdk.Client) {
-	if len(s.oldJobs) == 0 {
+	root := cmp.Or(s.copyRoot, s.plan.bundleDir)
+	if !s.sweepJobs || root == "" {
+		return
+	}
+	used := map[string]bool{} // by the copies' names, since a later session may reach root by another path
+	for _, dir := range s.jobDirs {
+		used[filepath.Base(dir)] = true
+	}
+	var old []string
+	entries, _ := os.ReadDir(filepath.Join(root, jobCopies)) // no directory holds no copy
+	for _, e := range entries {
+		if !used[e.Name()] && jobCopyFormat.MatchString(e.Name()) {
+			old = append(old, e.Name())
+		}
+	}
+	if len(old) == 0 {
+		s.sweepJobs = false
 		return
 	}
 	revs, err := c.List(ctx, v1.KindRevision, devNamespace)
 	if err != nil {
 		return
 	}
-	named := map[string]bool{}
 	for _, obj := range revs {
 		if rev, ok := obj.(*v1.Revision); ok {
-			named[rev.Spec.Image] = true
+			used[filepath.Base(filepath.Dir(rev.Spec.Image))] = true
 		}
 	}
-	s.oldJobs = slices.DeleteFunc(s.oldJobs, func(o oldJob) bool {
-		if named[o.image] || s.jobDirs[o.job] == o.dir {
-			return false
+	for _, name := range old {
+		if !used[name] {
+			_ = os.RemoveAll(filepath.Join(root, jobCopies, name))
 		}
-		_ = os.RemoveAll(o.dir)
-		return true
-	})
+	}
 }
 
 // deliverBuild puts b's entry and its ADR-0123 contract into bundleDir: links to every file of its directory for a
@@ -1550,8 +1593,8 @@ func checkFixedPorts(op string, cfg devConfig) error {
 // pruneStale deletes each object an earlier --persist session applied that desired no longer holds, as a reload prunes
 // them (ADR-0247 Decision 8: the folder is the session's desired state), and returns the ones that stay.
 // Only an object carrying devManagedTag is the session's, so an object the user applied is never deleted. The
-// kinds are listed in apply order, so a Workflow goes before its Functions and a Function before what it binds. The
-// Addons and the objects of their kinds are listed and deleted with admin (ADR-0334 Decision 5).
+// kinds are listed in apply order, so a Workflow goes before its Functions, a Job before the Functions it links to and a
+// Function before what it binds. The Addons and the objects of their kinds are listed and deleted with admin (ADR-0334 Decision 5).
 func pruneStale(ctx context.Context, c, admin *sdk.Client, desired []v1.Object, logger *slog.Logger) ([]v1.Object, error) {
 	addons, err := admin.List(ctx, v1.KindAddon, "")
 	if err != nil {
@@ -1567,8 +1610,8 @@ func pruneStale(ctx context.Context, c, admin *sdk.Client, desired []v1.Object, 
 	for _, kind := range slices.Concat([]v1.Kind{
 		v1.KindKVStore, v1.KindBucket, v1.KindSQLDatabase, v1.KindSecret, v1.KindLake, v1.KindConfigMap,
 	}, addonKinds, []v1.Kind{
-		v1.KindRole, v1.KindRolesAssignment, v1.KindPolicy, v1.KindEgressPolicy, v1.KindFunction, v1.KindWorkflow,
-		v1.KindRoute, v1.KindEventSource, v1.KindSensor, v1.KindSite,
+		v1.KindRole, v1.KindRolesAssignment, v1.KindPolicy, v1.KindEgressPolicy, v1.KindFunction, v1.KindJob, v1.KindWorkflow,
+		v1.KindRoute, v1.KindEventSource, v1.KindSensor, v1.KindSite, v1.KindJobRun,
 	}) {
 		lister := c
 		if slices.Contains(addonKinds, kind) {

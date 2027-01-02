@@ -6,10 +6,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -134,7 +139,8 @@ func TestIssue1673_DevRunsAJobFromItsBuild(t *testing.T) {
 	goes(t, first, "the old copy goes once no run needs it")
 }
 
-// A run that waits for its approval keeps the build it previewed while a new one is saved, and then its copy goes.
+// A run that waits for its approval keeps the build that it previewed, and that build's contract, while others are saved,
+// and then its copy goes.
 func TestIssue1673_AnApprovedRunKeepsItsBuild(t *testing.T) {
 	requireNode(t)
 	t.Parallel()
@@ -146,6 +152,7 @@ func TestIssue1673_AnApprovedRunKeepsItsBuild(t *testing.T) {
 	run := waitRun(t, inst, created.Name, func(r *v1.JobRun) bool { return r.Status.Phase == v1.JobRunAwaitingApproval })
 
 	replaceIn(t, filepath.Join(dir, "report.mjs"), "v = 1", "v = 2")
+	replaceIn(t, filepath.Join(dir, "report.contract.yaml"), "input:\n  type: object\n", "input:\n  type: object\n  required:\n    - month\n")
 	waitJob(t, inst, "report", "report-v2")
 	time.Sleep(3 * devReloadPoll)
 	run.Spec.Approve = run.Status.Preview.Digest
@@ -205,21 +212,150 @@ func TestIssue1673_AJobCallsTheFunctionItBinds(t *testing.T) {
 	require.JSONEq(t, `{"greeting":"Hello, ada!"}`, string(succeeds(t, inst, "a-job", `{}`).Status.Result))
 }
 
-// A Job keeps its build and its runs across a --persist restart.
+// startPersist boots funcdctl dev --persist over dir on root and returns the instance and its stop, run at the test's end too.
+func startPersist(t *testing.T, dir, root string) (*devInstance, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	inst, err := (&cli{out: io.Discard}).startDev(ctx, dir, devConfig{persist: true, persistTo: root})
+	require.NoError(t, err)
+	stop := sync.OnceFunc(func() {
+		cancel()
+		require.NoError(t, inst.stop())
+	})
+	t.Cleanup(stop)
+	return inst, stop
+}
+
+// A Job keeps its build across a --persist restart. A build changed while dev was stopped stamps a new revision, and then
+// the earlier session's copy goes; what dev did not write in that folder stays.
 func TestIssue1673_PersistRestartRunsAJob(t *testing.T) {
 	requireNode(t)
 	t.Parallel()
 	root := t.TempDir()
 	dir := devProject(t, nodeJob("report", bypass, okBuild))
 	for range 2 {
-		ctx, cancel := context.WithCancel(context.Background())
-		inst, err := (&cli{out: &lockedBuffer{}}).startDev(ctx, dir, devConfig{persist: true, persistTo: root})
-		require.NoError(t, err)
+		inst, stop := startPersist(t, dir, root)
 		waitJob(t, inst, "report", "report-v1")
 		require.JSONEq(t, `{"ok":true}`, string(succeeds(t, inst, "report", `{}`).Status.Result))
-		cancel()
-		require.NoError(t, inst.stop())
+		stop()
 	}
+	copies := filepath.Join(root, "bundles", "jobs")
+	writeProject(t, copies, map[string]string{"mine/keep.txt": "the developer's own"})
+	replaceIn(t, filepath.Join(dir, "report.mjs"), "ok: true", "ok: 2")
+	inst, _ := startPersist(t, dir, root)
+	current := buildOf(waitJob(t, inst, "report", "report-v2"))
+	require.Eventually(t, func() bool {
+		entries, err := os.ReadDir(copies)
+		return err == nil && len(entries) == 2
+	}, jobRunWithin, 50*time.Millisecond, "the earlier session's copy goes")
+	require.DirExists(t, current)
+	require.FileExists(t, filepath.Join(copies, "mine", "keep.txt"))
+}
+
+// The copy that a Job runs from stays while its Revision is not stamped yet: only a copy that no Job runs from goes.
+func TestIssue1673_ACopyWaitsForItsRevision(t *testing.T) {
+	t.Parallel()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `[]`)
+	}))
+	t.Cleanup(srv.Close)
+	noRevision, err := sdk.New(srv.URL)
+	require.NoError(t, err)
+	root := t.TempDir()
+	at := func(digit string) string {
+		return filepath.Join(root, jobCopies, copyName("report", "sha256:"+strings.Repeat(digit, 64)))
+	}
+	current, old := at("a"), at("b")
+	for _, dir := range []string{current, old} {
+		writeProject(t, dir, map[string]string{"report.mjs": okBuild})
+	}
+	s := &devSession{copyRoot: root, sweepJobs: true, jobDirs: map[v1.ObjectName]string{"report": current}}
+	s.collectOldJobs(context.Background(), noRevision)
+	require.DirExists(t, current)
+	require.NoDirExists(t, old)
+}
+
+// A --persist restart deletes a Job whose files went while dev was stopped, and so the Function it linked to.
+func TestIssue1673_PersistRestartPrunesAJob(t *testing.T) {
+	requireNode(t)
+	t.Parallel()
+	root := t.TempDir()
+	dir := devProject(t, merge(nodeFunction("api", "", okBuild), nodeFunction("greeter", "", okBuild),
+		nodeJob("a-job", bypass+"  bindings:\n    links:\n      - alias: greeter\n        target: greeter\n", okBuild)))
+	inst, stop := startPersist(t, dir, root)
+	waitJob(t, inst, "a-job", "a-job-v1")
+	stop()
+	for _, name := range []string{"greeter", "a-job"} {
+		for _, ext := range []string{".yaml", ".mjs", ".contract.yaml"} {
+			require.NoError(t, os.Remove(filepath.Join(dir, name+ext)))
+		}
+	}
+	inst, _ = startPersist(t, dir, root)
+	for kind, name := range map[v1.Kind]v1.ObjectName{v1.KindJob: "a-job", v1.KindFunction: "greeter", v1.KindRolesAssignment: "dev-blob-job-writer-a-job"} {
+		require.Eventually(t, func() bool {
+			_, err := inst.client.Get(context.Background(), kind, devNamespace, name)
+			return fault.KindOf(err) == fault.NotFound
+		}, jobRunWithin, 50*time.Millisecond, "the start deletes %s %s", kind, name)
+	}
+	require.Eventually(t, func() bool {
+		entries, err := os.ReadDir(filepath.Join(root, "bundles", "jobs"))
+		return err == nil && len(entries) == 0
+	}, jobRunWithin, 50*time.Millisecond, "its copy goes with its Revisions")
+}
+
+// runDoc is the JobRun document name of Job job.
+func runDoc(name, job string) string {
+	return "apiVersion: funcd.io/v1alpha1\nkind: JobRun\nmetadata:\n  name: " + name + "\nspec:\n  job: " + job + "\n  input:\n    note: a < b & c\n"
+}
+
+// A JobRun of the folder starts with dev. What a person decided on it since, an approval or a cancel, stays through a save
+// and through a --persist restart, which neither fails on it nor runs it again. A restart deletes one whose file went.
+func TestIssue1673_AFoldersRunKeepsItsDecision(t *testing.T) {
+	requireNode(t)
+	t.Parallel()
+	ctx, root := context.Background(), t.TempDir()
+	dir := devProject(t, merge(nodeJob("report", "  concurrency: 2\n", "const v = 1;\nexport function preview() { return { v }; }\nexport function handle() { return { v }; }\n"),
+		map[string]string{"a-run.yaml": runDoc("approved", "report"), "b-run.yaml": runDoc("cancelled", "report")}))
+	inst, stop := startPersist(t, dir, root)
+	waits := func(r *v1.JobRun) bool { return r.Status.Phase == v1.JobRunAwaitingApproval }
+	ended := func(r *v1.JobRun) bool { return r.Status.Phase.Ended() }
+	run := waitRun(t, inst, "approved", waits)
+	run.Spec.Approve = run.Status.Preview.Digest
+	_, err := inst.client.Apply(ctx, run)
+	require.NoError(t, err)
+	run = waitRun(t, inst, "cancelled", waits)
+	run.Spec.Cancel = true
+	_, err = inst.client.Apply(ctx, run)
+	require.NoError(t, err)
+	approved := waitRun(t, inst, "approved", ended)
+	require.Equal(t, v1.JobRunSucceeded, approved.Status.Phase, "%+v", approved.Status.Conditions)
+	waitRun(t, inst, "cancelled", ended)
+
+	replaceIn(t, filepath.Join(dir, "report.mjs"), "v = 1", "v = 2")
+	waitJob(t, inst, "report", "report-v2")
+	require.Equal(t, v1.JobRunCancelled, waitRun(t, inst, "cancelled", ended).Status.Phase)
+	stop()
+	require.NoError(t, os.Remove(filepath.Join(dir, "b-run.yaml")))
+	inst, _ = startPersist(t, dir, root)
+	waitJob(t, inst, "report", "report-v2")
+	after := waitRun(t, inst, "approved", ended)
+	require.Equal(t, approved.Status, after.Status, "the run ran once")
+	require.Equal(t, approved.ResourceVersion, after.ResourceVersion, "neither the save nor the restart wrote it")
+	_, err = inst.client.Get(ctx, v1.KindJobRun, devNamespace, "cancelled")
+	require.Equal(t, fault.NotFound, fault.KindOf(err))
+}
+
+// A JobRun added in the save that changes its Job's build takes the new build.
+func TestIssue1673_ARunAddedWithASaveTakesItsBuild(t *testing.T) {
+	requireNode(t)
+	t.Parallel()
+	dir := devProject(t, nodeJob("report", bypass, "export function handle() { return { v: 1 }; }\n"))
+	inst := runDev(t, dir)
+	waitJob(t, inst, "report", "report-v1")
+	writeProject(t, dir, map[string]string{"report.mjs": "export function handle() { return { v: 2 }; }\n", "a-run.yaml": runDoc("first", "report")})
+	run := waitRun(t, inst, "first", func(r *v1.JobRun) bool { return r.Status.Phase.Ended() })
+	require.JSONEq(t, `{"v":2}`, string(run.Status.Result), "%+v", run.Status.Conditions)
 }
 
 // A Secret that a Job declares and no document defines takes its value as a Function's does, and a missing one stops dev,
@@ -264,21 +400,38 @@ func TestIssue1673_JobBuildChecks(t *testing.T) {
 	}
 }
 
-// A Job on an Addon's runtime with no build keeps its image, which dev pulls by its digest as a server does, and a folder
-// with such a Job alone starts; with a build it runs from it, and two builds still stop dev.
-func TestIssue1673_AJobOnAnAddonsRuntimeNeedsNoBuild(t *testing.T) {
+// A Job that names its digest, or that runs on an Addon's runtime, may have no build: it keeps its image, which dev pulls
+// by that digest as a server does, and a folder with such a Job alone is not refused. A Function of its name with a
+// build on another runtime changes nothing for it. With a build of its own, it runs from it, and two builds stop dev.
+func TestIssue1673_AJobThatNeedsNoBuild(t *testing.T) {
 	t.Parallel()
-	stack := map[string]string{"stack.yaml": jobDoc("stack", "opentofu1", "")}
-	folder, err := loadDevFolder("test", devProject(t, stack))
-	require.NoError(t, err)
-	require.Empty(t, folder.builds())
-	require.Equal(t, []string{"stack"}, folder.jobNames())
-	require.Equal(t, "registry:stack", folder.resources[0].obj.(*v1.Job).Spec.Image)
+	digest := "  imageDigest: sha256:" + strings.Repeat("a", 64) + "\n"
+	stack := map[string]string{"stack-job.yaml": jobDoc("stack", "opentofu1", "")}
+	for name, tc := range map[string]struct {
+		files map[string]string
+		runs  int
+	}{
+		"an add-on's runtime":          {files: stack},
+		"a digest":                     {files: map[string]string{"stack-job.yaml": jobDoc("stack", "nodejs22", digest)}},
+		"a Function of its name":       {files: merge(stack, nodeFunction("stack", "", okBuild)), runs: 1},
+		"a Function beside its digest": {files: merge(map[string]string{"stack-job.yaml": jobDoc("stack", "opentofu1", digest)}, nodeFunction("stack", "", okBuild)), runs: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			folder, err := loadDevFolder("test", devProject(t, tc.files))
+			require.NoError(t, err)
+			require.Empty(t, folder.jobs)
+			require.Len(t, folder.builds(), tc.runs)
+			require.Equal(t, []string{"stack"}, folder.jobNames())
+			job := folder.resources[slices.IndexFunc(folder.resources, func(d devDoc) bool { return d.obj.GroupVersionKind().Kind == v1.KindJob })]
+			require.Equal(t, "registry:stack", job.obj.(*v1.Job).Spec.Image)
+		})
+	}
 
 	built := merge(stack, map[string]string{"stack.mjs": okBuild, "stack.contract.yaml": strings.Replace(permissiveContract, "nodejs22", "opentofu1", 1)})
-	folder, err = loadDevFolder("test", devProject(t, built))
+	folder, err := loadDevFolder("test", devProject(t, built))
 	require.NoError(t, err)
-	require.Len(t, folder.builds(), 1)
+	require.Len(t, folder.jobs, 1)
 	_, err = loadDevFolder("test", devProject(t, merge(built, map[string]string{"dist/stack.mjs": okBuild})))
 	require.ErrorContains(t, err, "two builds")
 }

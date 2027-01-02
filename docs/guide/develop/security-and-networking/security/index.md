@@ -285,9 +285,9 @@ its message starts with `manifest is invalid (<kind> "<name>")`:
 - It runs the namespace `default` only.
 - It always runs the S3 gateway; a server runs it only with
   [`s3gateway.enabled: true`](../../running-funcd/spec.md#funcdconfigyaml), at `127.0.0.1:9000` by default.
-- It gives each Function the Role `dev-blob-writer`, `s3::write` on the namespace, so a local write can fail once
+- It gives each Function and Job the Role `dev-blob-writer`, `s3::write` on the namespace, so a local write can fail once
   deployed; a Policy's `forbid` still applies.
-- It needs a Function or a Workflow image step in its folder.
+- It needs a Function, a Job or a Workflow image step in its folder.
 - Its edge has no authenticator.
 
 Each run issues a new secret; with [`--persist`](../../tools/funcdctl/spec.md#funcdctl-dev), credentials are kept,

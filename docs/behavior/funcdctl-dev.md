@@ -63,7 +63,7 @@ Phases: [Functions](functions.md). New words: Reading, Waiting, Starting, Servin
 | An engineless object under dev | Held at its deletion as on a server while dev runs, and with `--persist` across its restarts; without it, it goes with dev's store and what its Function manages stays, as with `retain` | while dev runs | `Deleting` | decided | ADR-0345 Consequences |
 | A Store under dev | In memory; with `--persist` on disk, sealed under a key dev makes once: without that file no entry opens | none | `<persist-to>/secrets.key` | decided | ADR-0379 Decision 13, `TestScenarioDevKeepsEntries` |
 | An Addon's change under dev | Every add-on object follows the current revision, an App's part too, so a changed `addon.yaml` runs at the next reload, with no hook around it | the next pass | `status.addonRevision` | decided | ADR-0339 Decision 7, `TestScenarioAddonTemplateDev` |
-| Folder mode's write grant | Each Function gets a write-only Role on the namespace, which a deploy does not give it. An App gets none | none | a write that works here can get 403 once deployed | decided | ADR-0128 Decision 2, ADR-0253 Decision 4, `TestScenarioDevWriterGrant` |
+| Folder mode's write grant | Each Function and Job gets a write-only Role on the namespace, which a deploy does not give it. An App gets none | none | a write that works here can get 403 once deployed | decided | ADR-0128 Decision 2, ADR-0253 Decision 4, `TestScenarioDevWriterGrant` |
 | An App's hooks | Dropped unless `--hooks`, so a migration a hook runs does not run | none | no hook line, and no table the hook makes | decided | ADR-0253 Decision 4, `TestScenarioAppDevHooksOptIn` |
 | A Lake | Served by the embedded DuckDB CLI, not the production shim and its saves. A build without it logs and stays not ready | none | `lake engine not embedded in this dev build — lake unavailable` | deferred | ADR-0125 Decision 5, card "Dev catalog engine: converge on the prod duckdb shim.py vs the embedded CLI+SQL devengine?", `TestConvergeNotBundledReportsUnavailable` |
 | A Lake write that needs a Parquet file | The engine's S3 secret holds its issued key pair, so the file goes through dev's S3 gateway to the Lake's prefix. A small write stays in the catalog | none | the file in dev's blob store | decided | ADR-0130 Decision 3 and scenario `dev-catalog-query-writes-gold`, ADR-0270 Decision 5, `TestIssue1414_DevEngineCreatesItsS3SecretFromTheIssuedKeyPair` |
@@ -86,6 +86,7 @@ Phases: [Functions](functions.md). New words: Reading, Waiting, Starting, Servin
 | `deployPoll` | 1s | `cmd/funcdctl/app.go` |
 | `devReloadPoll` | 300ms | `cmd/funcdctl/dev.go` |
 | `devS3PortAttempts` | 3 | `cmd/funcdctl/dev.go` |
+| `maxDevObjectName` | 63 | `cmd/funcdctl/dev.go` |
 | `appRevisionTimeout` | 2s | `cmd/funcdctl/dev_app.go` |
 | `devFollowPoll` | 100ms | `cmd/funcdctl/dev_app.go` |
 | `devBlobPollInterval` | 1s | `cmd/funcdctl/devconfig.go` |
